@@ -114,12 +114,15 @@ try {
 
   // Kelp: four separate strong bursts inside five seconds, after the pod call releases the mic.
   await page.evaluate(() => window.__game.game.debugPlace(window.__game.game.world.layout.kelpS - 20))
-  // debugPlace can cross a checkpoint, which starts a pod call on the next frame. Let that frame
-  // arrive before waiting for the mic to be released again.
-  await page.waitForTimeout(1500)
-  await page.waitForFunction(() => !window.__game.game.podActive, null, { timeout: 30_000 })
-  await page.waitForTimeout(300)
+  // debugPlace can cross several checkpoints, whose pod calls arrive over the next few seconds and
+  // deliberately mute the microphone. Wait until that whole sequence has played out.
+  const placedAt = await page.evaluate(() => window.__game.game.time)
+  await page.waitForFunction(since => {
+    const game = window.__game.game
+    return game.time > since + 5.5 && !game.podActive
+  }, placedAt, { timeout: 40_000 })
   for (let i = 1; i <= 4; i += 1) {
+    await page.waitForFunction(() => !window.__game.game.podActive && !window.__game.game.prevStrong, null, { timeout: 10_000 })
     await page.keyboard.down('Space')
     await page.waitForFunction(target => {
       const game = window.__game.game
