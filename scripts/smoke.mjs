@@ -135,7 +135,7 @@ try {
       await page.waitForFunction(() => window.__game.game.kelpDone, null, { timeout: 5000 })
     }
   }
-  await page.waitForTimeout(1200)
+  await page.waitForFunction(() => window.__game.game.world.kelpOpen, null, { timeout: 20_000 })
   const kelp = await state(page)
   await page.screenshot({ path: `${out}/05-kelp.png` })
   if (!kelp.kelp) throw new Error('four strong bursts did not part the kelp')
