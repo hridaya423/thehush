@@ -1,5 +1,7 @@
 # THE HUSH
 
+**Play:** https://thehush-rawwvas8.manus.game/ · **Demo:** https://files.manuscdn.com/user_upload_by_module/session_file/119219134/NAznCsUmsImzctDz.mp4
+
 A 3D sonar platformer in the dark. You are a diver on a chain of drowned shelves. Space leaps;
 **E** sends a pulse. The wavefront draws the edges of every platform it touches, and then the dark
 takes them back. Three pulses is all you carry. Reach the beacon.
