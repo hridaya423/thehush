@@ -1,132 +1,97 @@
 import { describe, expect, it } from 'vitest'
 import { CONFIG } from '../src/game/config'
+import { buildLevel } from '../src/game/level'
 import {
-  BurstWindow,
-  buildLayout,
-  createStats,
-  hushVignette,
-  makeCalibration,
-  mapVoice,
-  pitchSpanSemitones,
-  targetShare,
-  updateStats,
+  addCharges, canReach, formatTime, jumpReach, landingPlatform, mulberry32,
+  spendCharge, tickRecharge, type Aabb,
 } from '../src/game/rules'
 
-describe('calibration', () => {
-  it('maps the gate and the target to the exact brief values', () => {
-    const cal = makeCalibration(-50, -25, 200)
-    expect(cal.noiseDb).toBe(-50)
-    expect(cal.targetDb).toBe(-19)
-    expect(mapVoice(-42, 200, cal)).toMatchObject({ voiced: false, loud01: 0 })
-    const atGate = mapVoice(-41.9, 200, cal)
-    expect(atGate.voiced).toBe(true)
-    expect(atGate.loud01).toBeGreaterThan(0)
-    const atTarget = mapVoice(-19, 200, cal)
-    expect(atTarget.loud01).toBe(1)
-    const shout = mapVoice(0, 200, cal)
-    expect(shout.loud01).toBe(1)
+describe('charge economy', () => {
+  it('spends a pulse only when one is carried', () => {
+    const state = { charges: 2, recharge: 0.4 }
+    expect(spendCharge(state)).toBe(true)
+    expect(state.charges).toBe(1)
+    expect(state.recharge).toBe(0)
+    expect(spendCharge({ charges: 0, recharge: 0 })).toBe(false)
   })
 
-  it('converts pitch to semitones and clamps the colour value', () => {
-    const cal = makeCalibration(-50, -25, 200)
-    expect(mapVoice(-20, 400, cal).semis).toBeCloseTo(12, 6)
-    expect(mapVoice(-20, 100, cal).semis).toBeCloseTo(-12, 6)
-    expect(mapVoice(-20, 50, cal).pitch01).toBe(0)
-    expect(mapVoice(-20, 800, cal).pitch01).toBe(1)
-    expect(mapVoice(-20, 400, cal).pitch01).toBe(1) // 12 semitones is past the 14-semitone colour range
+  it('caps added charges at the maximum', () => {
+    expect(addCharges({ charges: 2, recharge: 0 }, 4).charges).toBe(CONFIG.sonar.maxCharges)
   })
 
-  it('raises a too-quiet calibration to a usable level and rejects bad pitch', () => {
-    const quiet = makeCalibration(-50, -45, 5)
-    expect(quiet.baseDb).toBe(-32)
-    expect(quiet.baseHz).toBe(180)
+  it('recharges only while grounded and still', () => {
+    const state = { charges: 0, recharge: 0 }
+    expect(tickRecharge(state, false, 0, 5)).toBe(false)
+    expect(tickRecharge(state, true, 4, 5)).toBe(false)
+    expect(state.recharge).toBe(0)
+    expect(tickRecharge(state, true, 0, CONFIG.sonar.rechargeSeconds + 0.01)).toBe(true)
+    expect(state.charges).toBe(1)
+  })
+
+  it('does not charge past full', () => {
+    expect(tickRecharge({ charges: 3, recharge: 0 }, true, 0, 10)).toBe(false)
   })
 })
 
-describe('the Hush', () => {
-  it('stays open until 2.5 s and is fully closed at 9 s', () => {
-    expect(hushVignette(0)).toBe(0)
-    expect(hushVignette(CONFIG.hush.start)).toBe(0)
-    expect(hushVignette(CONFIG.hush.full)).toBe(1)
-    expect(hushVignette(30)).toBe(1)
-    let previous = -1
-    for (let t = 0; t <= 10; t += 0.25) {
-      const value = hushVignette(t)
-      expect(value).toBeGreaterThanOrEqual(previous)
-      previous = value
+describe('jump envelope', () => {
+  it('is high enough for a real platformer leap', () => {
+    expect(jumpReach().rise).toBeGreaterThan(1.8)
+    expect(jumpReach().distance).toBeGreaterThan(3.5)
+  })
+
+  it('accepts a nearby step and rejects a distant island', () => {
+    const a = { x: 0, y: 0, z: 0, w: 6, d: 6 }
+    expect(canReach(a, { x: 0, y: 1.2, z: -5, w: 6, d: 6 })).toBe(true)
+    expect(canReach(a, { x: 0, y: 1.2, z: -22, w: 6, d: 6 })).toBe(false)
+  })
+
+  it('finds the highest crossed platform', () => {
+    const low: Aabb = { x: 0, y: 0, z: 0, w: 4, d: 4, h: 1 }
+    const high: Aabb = { x: 0, y: 0.5, z: 0, w: 1, d: 1, h: 0.2 }
+    const found = landingPlatform({ x: 0, z: 0, radius: 0.38, previousFeet: 1, feet: -0.1 }, [low, high])
+    expect(found).toBe(high)
+  })
+})
+
+describe('the level grammar', () => {
+  const level = buildLevel()
+
+  it('builds a full, deterministic descent', () => {
+    expect(level.platforms).toHaveLength(CONFIG.world.platformCount)
+    expect(level.startId).toBe(0)
+    expect(level.goalId).toBe(level.platforms.length - 1)
+    expect(level.platforms[0].kind).toBe('start')
+    expect(level.platforms[level.goalId].kind).toBe('goal')
+    expect(buildLevel().platforms[12]).toEqual(level.platforms[12])
+  })
+
+  it('has five jellyfish checkpoints including the start and six echoes', () => {
+    expect(level.checkpointIds).toHaveLength(5)
+    expect(level.echoes).toHaveLength(6)
+    expect(level.platforms.filter(p => p.kind === 'checkpoint')).toHaveLength(4)
+  })
+
+  it('keeps every hop inside the tested jump envelope', () => {
+    for (let i = 1; i < level.platforms.length; i += 1) {
+      expect(canReach(level.platforms[i - 1], level.platforms[i])).toBe(true)
     }
   })
-})
 
-describe('session statistics', () => {
-  it('tracks longest note, target time, pitch range and resets the current note on silence', () => {
-    const cal = makeCalibration(-50, -25, 200)
-    const stats = createStats()
-    for (let i = 0; i < 60; i += 1) updateStats(stats, mapVoice(-19, 200 + i, cal), cal.targetDb, 1 / 60)
-    expect(stats.longestNote).toBeCloseTo(1, 5)
-    expect(stats.voicedTime).toBeCloseTo(1, 5)
-    expect(stats.targetTime).toBeCloseTo(1, 5)
-    updateStats(stats, mapVoice(-60, 0, cal), cal.targetDb, 1)
-    expect(stats.currentNote).toBe(0)
-    expect(stats.longestNote).toBeCloseTo(1, 5)
-    for (let i = 0; i < 30; i += 1) updateStats(stats, mapVoice(-30, 400, cal), cal.targetDb, 0.1)
-    expect(stats.longestNote).toBeCloseTo(3, 5)
-    expect(pitchSpanSemitones(stats)).toBeGreaterThan(0.9)
-    expect(targetShare(stats)).toBeGreaterThan(0)
-    expect(targetShare(stats)).toBeLessThan(100)
+  it('descends and turns instead of running in a straight tunnel', () => {
+    expect(level.platforms[level.goalId].y).toBeLessThan(-10)
+    expect(level.platforms.some(p => Math.abs(p.x) > 2)).toBe(true)
+    expect(level.platforms.some(p => p.y < -15)).toBe(true)
   })
 
-  it('returns zero percentages without voiced time', () => {
-    const stats = createStats()
-    expect(targetShare(stats)).toBe(0)
-    expect(pitchSpanSemitones(stats)).toBe(0)
-  })
-})
-
-describe('BurstWindow', () => {
-  it('counts separate bursts in the rolling window and expires old ones', () => {
-    const window = new BurstWindow(5, 4)
-    window.mark(1)
-    window.mark(2)
-    window.mark(3)
-    window.mark(4)
-    expect(window.count(4)).toBe(4)
-    expect(window.needed).toBe(4)
-    window.mark(7)
-    expect(window.count(7)).toBe(4) // 1 falls out at 7 s; 2–4 remain
-    expect(window.count(8)).toBe(3)
-    expect(window.count(20)).toBe(0)
-    window.mark(21)
-    window.reset()
-    expect(window.count(21)).toBe(0)
-  })
-})
-
-describe('level layout', () => {
-  it('places 24 gates in four sections, 30 jellyfish and a kelp wall', () => {
-    const layout = buildLayout(CONFIG.route.designLength)
-    expect(layout.gates).toHaveLength(24)
-    expect(layout.jelly).toHaveLength(30)
-    expect(layout.sections).toHaveLength(4)
-    expect(layout.pods).toHaveLength(4)
-    expect(layout.gates.filter(g => g.section === 1).every(g => g.y === 0)).toBe(true)
-    const up = layout.gates.filter(g => g.section === 2)
-    expect(up[0].y).toBe(-8)
-    expect(up[up.length - 1].y).toBe(8)
-    const down = layout.gates.filter(g => g.section === 3)
-    expect(down[0].y).toBe(8)
-    expect(down[down.length - 1].y).toBe(-8)
-    for (let i = 1; i < layout.gates.length; i += 1) expect(layout.gates[i].s).toBeGreaterThan(layout.gates[i - 1].s)
-    expect(layout.basinS).toBeGreaterThan(layout.kelpS)
-    expect(layout.finaleS).toBeGreaterThan(layout.basinS)
-    expect(layout.pathEnd).toBe(CONFIG.route.designLength)
+  it('creates deterministic random streams', () => {
+    const a = mulberry32(7)
+    const b = mulberry32(7)
+    expect([a(), a(), a()]).toEqual([b(), b(), b()])
   })
 
-  it('scales the route without changing the gate count', () => {
-    const short = buildLayout(800)
-    const long = buildLayout(1600)
-    expect(short.gates).toHaveLength(24)
-    expect(long.gates[0].s).toBeCloseTo(short.gates[0].s * 2, 5)
-    expect(long.finaleS).toBeCloseTo(short.finaleS * 2, 5)
+  it('formats run times without negative seconds', () => {
+    expect(formatTime(0)).toBe('0:00')
+    expect(formatTime(61.9)).toBe('1:01')
+    expect(formatTime(-4)).toBe('0:00')
   })
 })

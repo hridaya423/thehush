@@ -1,3 +1,8 @@
+> **Historical brief.** This was the original voice-dive concept. The shipped game is now a 3D
+> sonar platformer: physical jumps, a limited sonar pulse that reveals platform edges, no
+> microphone and no on-rails path. See `docs/SONAR_PLATFORMER.md` and `README.md` for the current
+> design. The voice/calibration/therapy mechanics below are superseded and are not implemented.
+
 Uniform arrays are 12 `THREE.Vector4` each, initialised with `w = -1`. Recycle the oldest slot. The marine snow uses the same pulse loop with `ink = 1.0`, so snow only sparkles inside a passing wavefront. Add `EffectComposer` with `UnrealBloomPass` (strength 0.9, radius 0.6, threshold 0.1).
 
 **Microphone.** Request it with automatic gain control OFF, otherwise loudness cannot be measured:

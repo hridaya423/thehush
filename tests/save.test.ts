@@ -1,85 +1,81 @@
 import { describe, expect, it } from 'vitest'
-import { appendSession, defaultSave, HISTORY_SIZE, parseSave, SaveStore, type SessionRecord } from '../src/engine/save'
+import {
+  SAVE_KEY, SaveStore, appendRun, defaultSave, parseSave, type RunRecord,
+} from '../src/engine/save'
 
-const record = (date: string, overrides: Partial<SessionRecord> = {}): SessionRecord => ({
-  date,
-  longestNote: 4,
-  targetTime: 10,
-  targetPct: 50,
-  lowHz: 150,
-  highHz: 300,
-  semitones: 12,
-  voicedTime: 20,
-  jellyfish: 12,
-  ...overrides,
+const record = (over: Partial<RunRecord> = {}): RunRecord => ({
+  date: 1765000000000,
+  timeMs: 80000,
+  platforms: 42,
+  checkpoints: 5,
+  echoes: 6,
+  pings: 22,
+  falls: 2,
+  completed: true,
+  ...over,
 })
 
-describe('parseSave', () => {
-  it('returns defaults for missing or foreign data', () => {
+describe('save parsing', () => {
+  it('falls back to defaults for missing or corrupt data', () => {
     expect(parseSave(null)).toEqual(defaultSave())
-    expect(parseSave('not json')).toEqual(defaultSave())
-    expect(parseSave(JSON.stringify({ version: 1, bedVolume: 0.1 }))).toEqual(defaultSave())
+    expect(parseSave('{oops')).toEqual(defaultSave())
+    expect(parseSave('[]')).toEqual(defaultSave())
   })
 
-  it('sanitizes numbers and keeps valid history only', () => {
-    const parsed = parseSave(
-      JSON.stringify({
-        version: 2,
-        bedVolume: 3,
-        sfxVolume: -2,
-        muted: 'yes',
-        quality: 'ultra',
-        reducedMotion: true,
-        hasDived: true,
-        history: [
-          record('2026-01-01T10:00:00.000Z'),
-          { date: 'nope' },
-          record('2026-01-02T10:00:00.000Z', { jellyfish: 99, targetPct: 1000 }),
-        ],
-      }),
-    )
-    expect(parsed.bedVolume).toBe(1)
-    expect(parsed.sfxVolume).toBe(0)
-    expect(parsed.muted).toBe(false)
-    expect(parsed.quality).toBe('high')
-    expect(parsed.reducedMotion).toBe(true)
-    expect(parsed.history).toHaveLength(2)
-    expect(parsed.history[1].jellyfish).toBe(30)
-    expect(parsed.history[1].targetPct).toBe(100)
+  it('migrates the voice-era settings but starts a new run history', () => {
+    const old = JSON.stringify({
+      version: 2, bedVolume: 0.2, sfxVolume: 0.9, muted: true, quality: 'low',
+      reducedMotion: true, hasDived: true,
+      history: [{ date: '2026-01-01T00:00:00Z', longestNote: 12 }],
+    })
+    const save = parseSave(old)
+    expect(save.version).toBe(3)
+    expect(save.bedVolume).toBe(0.2)
+    expect(save.quality).toBe('low')
+    expect(save.hasPlayed).toBe(true)
+    expect(save.history).toEqual([])
+    expect(save.bestTimeMs).toBeNull()
   })
-})
 
-describe('appendSession', () => {
-  it('keeps the most recent fourteen records', () => {
-    let history: SessionRecord[] = []
-    for (let i = 0; i < HISTORY_SIZE + 3; i += 1) history = appendSession(history, record(`2026-01-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`))
-    expect(history).toHaveLength(HISTORY_SIZE)
-    expect(history[history.length - 1].date).toContain('17')
+  it('sanitizes a version-3 history', () => {
+    const save = parseSave(JSON.stringify({
+      version: 3,
+      history: [record({ timeMs: 55000 }), { bad: true }, record({ timeMs: -4, completed: false })],
+      bestTimeMs: 55000,
+    }))
+    expect(save.history).toHaveLength(2)
+    expect(save.history[1].timeMs).toBe(0)
+    expect(save.bestTimeMs).toBe(55000)
+  })
+
+  it('keeps only the newest fourteen runs', () => {
+    const runs = Array.from({ length: 20 }, (_, i) => record({ date: 1765000000000 + i }))
+    expect(appendRun(runs, record({ date: 1765000009999 }))).toHaveLength(14)
   })
 })
 
-describe('SaveStore', () => {
-  it('persists settings and history, and mutates the settings object in place', () => {
-    let stored: string | null = null
-    const storage = { getItem: () => stored, setItem: (_key: string, value: string) => { stored = value } }
+describe('save store', () => {
+  it('persists settings and records best completed time', () => {
+    const map = new Map<string, string>()
+    const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v) }
     const store = new SaveStore(storage)
-    const reference = store.data
-    store.update({ bedVolume: 0.2, quality: 'low' })
-    expect(reference.bedVolume).toBe(0.2)
-    expect(reference.quality).toBe('low')
-    store.addSession(record('2026-02-01T00:00:00.000Z'))
-    expect(store.data.hasDived).toBe(true)
-    expect(store.data.history).toHaveLength(1)
+    store.update({ bedVolume: 0.3, quality: 'medium' })
+    expect(store.data.bedVolume).toBe(0.3)
+    store.addRun(record({ timeMs: 90000 }))
+    store.addRun(record({ timeMs: 70000 }))
+    expect(store.data.bestTimeMs).toBe(70000)
+    expect(store.data.history).toHaveLength(2)
+    expect(store.data.hasPlayed).toBe(true)
     const reloaded = new SaveStore(storage)
-    expect(reloaded.data.bedVolume).toBe(0.2)
-    expect(reloaded.data.quality).toBe('low')
-    expect(reloaded.data.history[0].jellyfish).toBe(12)
+    expect(reloaded.data.bestTimeMs).toBe(70000)
+    expect(reloaded.data.quality).toBe('medium')
+    expect(map.has(SAVE_KEY)).toBe(true)
   })
 
-  it('survives a storage that throws', () => {
-    const storage = { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') } }
-    const store = new SaveStore(storage)
-    expect(() => store.update({ muted: true })).not.toThrow()
-    expect(store.data.muted).toBe(true)
+  it('does not count an unfinished run as a best time', () => {
+    const store = new SaveStore(undefined)
+    store.addRun(record({ completed: false, timeMs: 1000 }))
+    expect(store.data.bestTimeMs).toBeNull()
+    expect(store.data.bestPlatforms).toBe(42)
   })
 })

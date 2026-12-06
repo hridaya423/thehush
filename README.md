@@ -1,27 +1,30 @@
 # THE HUSH
 
-A hands-free, voice-controlled deep-sea dive. Your loudness is the light. A held note is how you
-swim. A pitch glide is how you steer. At the end, the pod sings back in your own voice.
+A 3D sonar platformer in the dark. You are a diver on a chain of drowned shelves. Space leaps and
+sends out a pulse; the wavefront draws the edges of every platform it touches, and then the dark
+takes them back. Three pulses is all you carry. Reach the lighthouse.
 
 Built with Three.js, TypeScript and Vite. Every model, light and sound is procedural — there are no
-image, model or audio assets to download. English only. No hand controls are required.
+image, model or audio assets to download. Keyboard and mouse. English only.
 
 ## The loop
 
-1. **Sing.** Loudness draws the trench in sonar contours and sets your speed. Pitch bends your
-   height through gates shaped like sheet music.
-2. **Keep singing.** Silence closes the Hush. Any voiced sound pushes it back out. If it closes, the
-   dive restarts at the last woken jellyfish — no death, no score penalty.
-3. **Wake the dark.** Thirty jellyfish wake permanently when a strong pulse reaches them. They are
-   your checkpoints.
-4. **Part the kelp.** Four separate strong bursts inside five seconds open the wall that says
-   *"say it loud: I'm on my way."*
-5. **The pod answers.** Five whales circle the basin, singing your six longest phrases back at
-   0.5, 0.63, 0.75 and 1.0× speed so they stack into a chord.
-6. **Read your numbers.** Longest note, time at target, pitch range, voiced time and jellyfish
-   woken, with the last seven sessions as small bars.
+1. **Jump.** Real movement: acceleration, gravity, coyote time, jump buffering, step-up and
+   head bumps. Gaps are five to seven metres and a jump apex is about two metres, so most crossings
+   are one committed leap.
+2. **Ping.** Every Space press is a leap *and* a pulse. **E**, **F** or a left click sends a pulse
+   without jumping. The ring travels at 14 m/s for 3.2 seconds and lights the rim of each platform
+   as it passes — edges first, faces only faintly, and the light fades behind it.
+3. **Spend carefully.** You carry three pulses. Standing still recharges one every 3.5 seconds.
+   Landing on a shelf you have never reached before refunds one; a checkpoint jellyfish refills all
+   three. Six shelves hide a pale echo that gives one back.
+4. **Fall softly.** There is no fail state. The Hush closes, the screen goes black, and the diver
+   returns to the last checkpoint jellyfish with *"you slipped. the dark returns you."*
+5. **Reach the light.** The goal platform carries a lighthouse. The results card records time,
+   platforms read, pings, falls, jellyfish found and echoes collected, keeps your best crossing and
+   draws your recent runs as small bars.
 
-A dive is designed to last about five minutes.
+A crossing is designed to last about five to eight minutes.
 
 ## Run it
 
@@ -29,7 +32,7 @@ A dive is designed to last about five minutes.
 pnpm install
 pnpm dev        # http://localhost:3000
 pnpm build      # typecheck + production build + size budget
-pnpm test       # pure rules, save, tuning, loop and input tests
+pnpm test       # pure rules, physics, save, tuning, input and loop tests
 pnpm smoke      # built game through title → results in headless Chromium
 ```
 
@@ -38,97 +41,126 @@ screenshots to `shots/`.
 
 ## Controls
 
-**Voice (default).** Allow the microphone, then follow the ten-second calibration: two seconds of
-quiet, three seconds of a comfortable "ahh", five seconds of listening. No hands after that.
+| Input | Action |
+| --- | --- |
+| **W A S D** / arrow keys | Move |
+| Mouse | Look (click the canvas to capture the pointer) |
+| **Space** | Jump **and** send a sonar pulse |
+| **E** / **F** / left click | Pulse only, no jump |
+| **Shift** | Run |
+| **P** / **Escape** | Pause; Escape also closes Settings and Sources |
+| **Enter** | Confirm |
 
-**Keyboard fallback.** *dive with keyboard* on the title. Hold **Space** to sing at target loudness;
-**↑** and **↓** bend the pitch. This is for testing and for a dead microphone. It is not a second
-control scheme for normal play.
-
-**Pause.** **P** or **Escape**. Escape also closes Settings and Sources. The game pauses itself
+A gamepad works with the same actions (A jump, X/RB scan, Start pause). The game pauses itself
 when the tab is hidden.
 
-## Mapping to the therapy
+## The sonar language
 
-| Therapy idea | In the game |
-| --- | --- |
-| Loudness is hard to hear | Loudness is the only light and the only speed |
-| Sustained "ah" | A held note carries you forward |
-| Pitch glides | Pitch is height; the gates spell the glide |
-| Functional phrases | The kelp wall asks for the phrase; the pod sings your recorded voice |
-| Homework is boring | A five-minute dive with a tension loop and a finale |
-| Tremor makes hands unreliable | No hand controls at all; keyboard only as a fallback |
+The pulse is the only reliable way to read the level. Each platform is an instanced slab with a
+true box-edge rim: the shader computes the distance to the nearest edge from the box half-extents,
+so the wavefront traces the outline of the top face rather than glowing the whole slab. A separate
+`LineSegments` layer draws the twelve box edges and brightens with the passing wave.
 
-The pitch: around nine in ten people with Parkinson's develop a quiet voice. Loud-voice therapy
-works, but it is repetitive and it is hard to hear yourself. THE HUSH makes the drill the game.
+Three charges make the level a resource puzzle, not a memory test. The opening pulse is free, so
+the first crossing teaches the language without spending a charge. From there the economy is:
+
+- three carried pulses, one every 3.5 seconds while nearly still;
+- one refunded for each new shelf reached, not for hopping in place;
+- all three refilled at a checkpoint jellyfish;
+- one from each echo;
+- one from the goal — which ends the run anyway.
+
+The HUD shows the charges as three pips, a recharge track, the current section, the platform count,
+the crossing timer, checkpoints, echoes and depth. When the lungs are empty the hint changes to
+*"empty. stand still — the water gives one back."*
+
+## Level
+
+The course is generated from seed `20261206`: 42 platforms in five sections, with gaps of
+5.1–6.8 m and rises of −2.4 to +0.8 m. Reachability is checked against the actual run speed,
+jump impulse and gravity with a 25% safety margin, so gaps are tuned to the tested jump envelope.
+
+Checkpoint jellyfish sit at platforms 0, 8, 16, 24 and 32; six echoes sit at 4, 11, 18, 25, 33 and 37; the lighthouse is
+platform 41. The same seed always produces the same course.
 
 ## Privacy
 
-- The microphone is read with the Web Audio API and processed on this device.
-- Voice audio is never uploaded, never sent to a server, and never written to disk.
-- The six longest phrases are `AudioBuffer`s in memory only and disappear when the tab closes.
-- Session numbers and settings live in `localStorage` under `thehush.save.v2`.
-- There are no analytics, trackers, external fonts, CDNs or network requests after the page loads.
+- There is no microphone. The game never asks for permission and never listens.
+- Settings and run history live in `localStorage` under `thehush.save.v3`. A version-2 save keeps
+  its settings but discards the old voice-session history.
+- There are no accounts, analytics, trackers, external fonts or CDNs.
+- One optional network request exists: if a Mirelo ambience loop is configured at build time, the
+  game fetches that audio file once. Without it, every sound is synthesized in the browser.
 
-The first screen says this before the microphone prompt. The results card repeats the medical
-disclaimer.
+The title screen and the Sources panel both say this. The Sources panel also carries the line
+*"Not a medical device. THE HUSH is a game about attention and the dark, not a diagnosis,
+treatment or substitute for care."*
 
 ## Architecture
 
 | Path | Responsibility |
 | --- | --- |
-| `src/game/game.ts` | State machine: calibration, playing, Hush, finale, results; voice→world rules |
-| `src/game/voice.ts` | `getUserMedia` constraints, `AnalyserNode`, autocorrelation pitch, median-5, phrase recorder |
-| `src/game/rules.ts` | Pure calibration mapping, Hush envelope, stats, burst window, level layout |
-| `src/game/world.ts` | Procedural trench, skeleton, gates, jellyfish, kelp, whales, sonar pulses |
-| `src/game/shaders.ts` | Pulse loop, contour terrain, snow, gates, bones, jellyfish, kelp |
-| `src/game/pulses.ts` | Twelve recyclable `Vector4` wavefront slots |
-| `src/game/path.ts` | Arc-length Catmull-Rom dive route |
+| `src/game/game.ts` | Modes attract/playing/paused/hush/results; sonar economy, checkpoints, echoes, goal, results, debug hooks |
+| `src/game/player.ts` | Pure `PlayerBody` physics (acceleration, gravity, coyote time, jump buffer, step-up, substeps) and the diver mesh |
+| `src/game/level.ts` | Seeded 42-platform grammar, checkpoint/echo/goal placement, reachability |
+| `src/game/rules.ts` | Pure charge spending, recharge, refunds, platform landing rules |
+| `src/game/camera.ts` | Third-person follow camera with mouse look, auto-align and reduced-motion mode |
+| `src/game/world.ts` | Instanced slabs and edges, five checkpoint jellies, lighthouse, echoes, background jellies, rocks, snow, burst pool |
+| `src/game/shaders.ts` | Sonar GLSL: platform rim, box edges, terrain, snow, beacon, echo and jelly materials |
+| `src/game/pulses.ts` | Four recyclable `Vector4` wavefront slots |
 | `src/game/config.ts` | All gameplay constants and defaults |
-| `src/game/tuning.ts` | Dev-only live controls for voice, Hush, gates and kelp |
-| `src/engine/audio.ts` | Procedural bed and events, limiter, 12 dB duck, optional Mirelo bed |
+| `src/game/tuning.ts` | Dev-only live controls for twelve platformer values |
+| `src/engine/audio.ts` | Procedural bed and events (ping, jump, land, splash, recharge, collect, wake, goal, UI), limiter, optional Mirelo bed |
 | `src/engine/renderer.ts` | Renderer, quality presets, sanitize pass, exact bloom recipe |
-| `src/engine/save.ts` | Versioned local settings and fourteen-session history |
+| `src/engine/save.ts` | Versioned local settings and fourteen-run history |
 | `src/engine/loop.ts` | Fixed 60 Hz simulation with interpolated rendering |
-| `src/engine/input.ts` | Keyboard/gamepad/touch action state (keyboard fallback) |
+| `src/engine/input.ts` | Keyboard/mouse/gamepad/touch action state |
 | `src/ui/ui.ts`, `src/styles/main.css` | Black high-contrast screens, HUD, settings, sources, results |
-| `docs/BRIEF.md` | The original brief this build follows |
+| `docs/SONAR_PLATFORMER.md` | Design plan and contract for the rewrite |
 | `docs/MIRELO.md` | Optional video-to-SFX integration and why the shipped bed is procedural |
 
-Gameplay state changes only in `step()`; rendering reads it. `rules.ts` has no Three.js or DOM
-imports and is unit tested. UI strings are direct English constants in `ui.ts`; there is no runtime
-i18n layer.
+Gameplay state changes only in `step()`; rendering reads it. `rules.ts`, the physics in
+`player.ts` and `level.ts` have no Three.js or DOM imports and are unit tested. UI strings are
+direct English constants in `ui.ts`; there is no runtime i18n layer.
+
+## Tests
+
+`pnpm test` runs 54 tests:
+
+- `rules.test.ts` — spending, recharge, refunds, landing rules;
+- `physics.test.ts` — jump height, coyote time, jump buffer, step-up, head bumps, slopes;
+- `save.test.ts` — v3 schema, v2 settings migration, history trimming;
+- `tuning.test.ts` — live tuning bounds and defaults;
+- `input.test.ts` — keyboard/mouse action mapping, including left click → scan;
+- `loop.test.ts` — fixed-step accumulation and interpolation.
+
+`pnpm smoke` drives the production build through the title, a jump and two pings, a checkpoint
+refill, a scripted fall into the Hush and exact respawn line, the goal and results, the sources
+panel, a restart and pause/settings/resume, plus a phone-sized layout pass.
 
 ## Accessibility and comfort
 
-- Hands-free by design; keyboard fallback available.
+- No fail state, no jump scares, no score penalty for a fall.
 - High contrast, no red, no flashing. Full-screen brightness changes are ramps of 300 ms or longer.
-- No fail state, no jump scares, no score penalty for a missed gate.
-- Soft amber strain guard if you push more than 8 dB above your target for half a second:
-  *"easy. loud, not strained."*
-- Reduce camera motion and low/medium/high graphics in Settings.
-- Pause is always one key away.
+- Reduce camera motion, mouse sensitivity, invert Y, ambience/effects volume and mute in Settings.
+- Low/medium/high graphics presets.
+- Pause is always one key away; the game pauses when the tab is hidden.
 
 ## Development notes
 
 - The Vite dev server includes the Manus preview tuning bridge (`scripts/manus-tuning/`). It is
   DEV-only; production builds exclude it.
-- `window.__game` exposes read-only test handles (`game`, `ui`, `save`, `voice`, `audio`, `renderer`,
-  `input`) for the smoke test.
-- Build budget: JavaScript is 0.16 MB gzipped; fonts are 1.0 MB. There are no binary game assets.
-- Quality presets: low 0.85× / no AA, medium 1× / AA, high 1.35× / AA. Bloom is always on, with
-  the brief's exact `0.9 / 0.6 / 0.1` recipe.
+- `window.__game` exposes test handles (`game`, `ui`, `save`, `audio`, `renderer`, `input`,
+  `setPaused`) for the smoke test.
+- Debug hooks on the game: `debugTeleport(id)`, `debugPing()`, `debugFinish()`, `debugFall()`.
+- Build budget: JavaScript is 0.15 MB gzipped; fonts are 1.0 MB. There are no binary game assets.
+- Quality presets: low 0.85× / no AA, medium 1× / AA, high 1.35× / AA. Bloom is always on at
+  `0.62 / 0.48 / 0.18`.
 
 ## Credits and honesty
 
 Built with [Three.js](https://threejs.org/) (MIT). Type: ManusCC0 (CC0 1.0). All geometry, light
 and sound are procedural; no AI-generated images or voices are shipped.
 
-Inspired by loud-voice therapy and the structure of LSVT LOUD. **Not affiliated with or endorsed
-by LSVT Global.** Nobody with Parkinson's has tested this build yet. It is a practice companion,
-not a medical device, and not a replacement for a speech and language therapist. If you have
-Parkinson's, talk to your speech and language therapist before using it.
-
-Sources: [Stanford Medicine — speech therapy in Parkinson's](https://med.stanford.edu/parkinsons/treating-PD/speech-therapy),
-[Northwestern Medicine — LSVT LOUD / SPEAK OUT](https://nm.org/conditions-and-care-areas/rehabilitation-services/speech-therapy/Components/specialty-treatments-and-services/LSVT%20LOUD-SPEAK%20OUT),
-[ASHA — value of the SLP in Parkinson's (PDF)](https://www.asha.org/siteassets/ebp/value-of-slp-in-treating-people-with-parkinsons-factsheet.pdf).
+THE HUSH is a game, not a medical device and not a substitute for care. It makes no claim about
+any health condition, and no clinical population has tested this build.

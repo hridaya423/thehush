@@ -1,56 +1,124 @@
-import * as THREE from 'three'
-import type { PulseUniforms } from './pulses'
-
 /**
- * Shared GLSL: twelve recyclable wavefronts. Every material calls this same loop, so one breath
- * lights the terrain, the snow, the gates, the bones, the kelp and the creatures in one pass.
- * The `ink = 1.0` factor is deliberate: marine snow only sparkles inside a passing wavefront.
+ * Sonar GLSL. Platforms are black slabs with crisp edges; a wavefront paints those edges as it
+ * passes. The player's lamp gives a small pool of nearby light, but never enough to reveal a
+ * jump. Shared pulse uniforms keep every material in the same four-wave world.
  */
+import * as THREE from 'three'
+import { PULSE_LIFE, type PulseUniforms } from './pulses'
+
 const PULSE_GLSL = /* glsl */ `
-uniform vec4 uPulseA[12];
-uniform vec4 uPulseB[12];
+uniform vec4 uPulseA[4];
+uniform vec4 uPulseB[4];
 uniform float uTime;
 uniform float uPulseSpeed;
 
+float pulseBand(vec3 p, vec4 a, vec4 b) {
+  if (a.w < 0.0 || b.w <= 0.0) return 0.0;
+  float age = uTime - a.w;
+  if (age < 0.0 || age > ${PULSE_LIFE.toFixed(1)}) return 0.0;
+  float d = distance(p, a.xyz);
+  float r = age * uPulseSpeed;
+  float q = (d - r) * 0.42;
+  float band = exp(-q * q);
+  float fade = pow(1.0 - clamp(age / ${PULSE_LIFE.toFixed(1)}, 0.0, 1.0), 1.35);
+  return band * fade * b.x;
+}
+
 vec3 pulseLight(vec3 p) {
   vec3 acc = vec3(0.0);
-  for (int i = 0; i < 12; i++) {
-    vec4 a = uPulseA[i];
-    vec4 b = uPulseB[i];
-    if (a.w >= 0.0 && b.w > 0.0) {
-      float age = uTime - a.w;
-      if (age >= 0.0 && age <= 10.0) {
-        float d = distance(p, a.xyz);
-        float r = age * uPulseSpeed;
-        // A narrow band keeps each breath a distinct ring instead of a continuous glow.
-        float q = (d - r) * 0.34;
-        float band = exp(-q * q);
-        float fade = exp(-age * 0.42);
-        vec3 col = mix(vec3(0.32, 0.92, 1.0), vec3(0.90, 1.0, 1.0), b.y);
-        if (b.z > 0.5) col = vec3(1.0, 0.68, 0.30);
-        acc += col * band * fade * b.x;
-      }
-    }
+  for (int i = 0; i < 4; i++) {
+    float band = pulseBand(p, uPulseA[i], uPulseB[i]);
+    vec3 ice = mix(vec3(0.22, 0.86, 1.0), vec3(0.86, 0.98, 1.0), uPulseB[i].y);
+    acc += ice * band;
   }
+  return acc;
+}
+
+float pulseAmount(vec3 p) {
+  float acc = 0.0;
+  for (int i = 0; i < 4; i++) acc += pulseBand(p, uPulseA[i], uPulseB[i]);
   return acc;
 }
 `
 
 const WORLD_VERTEX = /* glsl */ `
 varying vec3 vWorld;
-varying vec3 vNormal;
+varying vec3 vNormalW;
 varying float vDist;
 void main() {
   vec4 world = modelMatrix * vec4(position, 1.0);
   vWorld = world.xyz;
-  vNormal = normalize(mat3(modelMatrix) * normal);
+  vNormalW = normalize(mat3(modelMatrix) * normal);
   vec4 mv = viewMatrix * world;
   vDist = max(-mv.z, 0.0);
   gl_Position = projectionMatrix * mv;
 }
 `
 
-/** The trench walls and floor: black until a sonar wavefront draws them in topographic contours. */
+/**
+ * Instanced platform material. `aSize` is the world size of each slab, `aTone` a small variation.
+ * The platform is opaque so it occludes correctly, but its body is almost black; only the rim
+ * and a faint top contour are lit.
+ */
+export function createPlatformMaterial(pulse: PulseUniforms, playerPos: THREE.Vector3): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...pulse, uPlayerPos: { value: playerPos } },
+    vertexShader: /* glsl */ `
+      ${PULSE_GLSL}
+      attribute vec3 aSize;
+      attribute float aTone;
+      varying vec3 vWorld;
+      varying vec3 vNormalW;
+      varying vec3 vLocal;
+      varying vec3 vSize;
+      varying float vTone;
+      void main() {
+        vec4 world = modelMatrix * instanceMatrix * vec4(position, 1.0);
+        vWorld = world.xyz;
+        vLocal = position * aSize;
+        vSize = aSize;
+        vTone = aTone;
+        vNormalW = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * world;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      ${PULSE_GLSL}
+      uniform vec3 uPlayerPos;
+      varying vec3 vWorld;
+      varying vec3 vNormalW;
+      varying vec3 vLocal;
+      varying vec3 vSize;
+      varying float vTone;
+      void main() {
+        float pulse = pulseAmount(vWorld);
+        vec3 light = pulseLight(vWorld);
+        // Distance to the nearest box edge in world metres. A face is not an edge:
+        // the nearest edge is where two face distances are simultaneously small.
+        float distX = 0.5 * vSize.x - abs(vLocal.x);
+        float distY = 0.5 * vSize.y - abs(vLocal.y);
+        float distZ = 0.5 * vSize.z - abs(vLocal.z);
+        float rimDist = min(min(max(distX, distY), max(distY, distZ)), max(distZ, distX));
+        float aa = max(fwidth(rimDist) * 1.4, 0.025);
+        float rim = 1.0 - smoothstep(0.0, aa + 0.045, rimDist);
+        float top = smoothstep(0.2, 0.8, vNormalW.y);
+        float inset = min(0.5 * vSize.x - abs(vLocal.x), 0.5 * vSize.z - abs(vLocal.z));
+        float contourAA = max(fwidth(inset) * 1.5, 0.02);
+        float contour = 1.0 - smoothstep(0.0, contourAA, abs(fract(inset * 1.45) - 0.5));
+        float near = exp(-distance(vWorld, uPlayerPos) * 0.20);
+        float base = 0.0015 + near * 0.010;
+        vec3 ice = vec3(0.55, 0.95, 1.0);
+        vec3 col = vec3(0.004, 0.009, 0.012);
+        col += ice * light * (rim * 0.85 + top * contour * 0.045) * (0.55 + vTone * 0.55);
+        col += vec3(0.16, 0.55, 0.64) * (rim * base * 1.5 + top * contour * base * 0.6);
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+    side: THREE.FrontSide,
+  })
+}
+
+/** The trench floor and distant walls: black until a wavefront draws topographic contours. */
 export function createTerrainMaterial(pulse: PulseUniforms): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: { ...pulse },
@@ -58,39 +126,36 @@ export function createTerrainMaterial(pulse: PulseUniforms): THREE.ShaderMateria
     fragmentShader: /* glsl */ `
       ${PULSE_GLSL}
       varying vec3 vWorld;
-      varying vec3 vNormal;
+      varying vec3 vNormalW;
       varying float vDist;
       void main() {
-        float strata = vWorld.y * 0.42 + sin(vWorld.x * 0.055) * 0.55 + sin(vWorld.z * 0.042) * 0.55;
-        float aa = clamp(fwidth(strata) * 1.2, 0.01, 0.042);
+        float strata = vWorld.y * 0.34 + sin(vWorld.x * 0.045) * 0.6 + sin(vWorld.z * 0.038) * 0.6;
+        float aa = max(fwidth(strata) * 1.3, 0.012);
         float line = 1.0 - smoothstep(0.0, aa, abs(fract(strata) - 0.5));
-        float cross = vWorld.x * 0.12 + vWorld.z * 0.055;
-        float aa2 = clamp(fwidth(cross) * 1.2, 0.015, 0.055);
+        float cross = vWorld.x * 0.09 + vWorld.z * 0.045;
+        float aa2 = max(fwidth(cross) * 1.3, 0.014);
         float line2 = 1.0 - smoothstep(0.0, aa2, abs(fract(cross) - 0.5));
-        float contour = clamp(line * 0.85 + line2 * 0.22, 0.0, 1.0);
+        float contour = clamp(line * 0.8 + line2 * 0.18, 0.0, 1.0);
         vec3 pulse = pulseLight(vWorld);
-        // Soft-compress the sum: a loud note should be bright, not a white-out.
-        pulse = pulse / (1.0 + pulse * 0.35);
-        float atten = exp(-vDist * 0.011);
-        float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(cameraPosition - vWorld))), 2.0);
-        vec3 col = pulse * (contour * 0.95 + 0.06 + rim * 0.12) * atten;
-        col += vec3(0.004, 0.011, 0.014) * contour * atten;
+        pulse = pulse / (1.0 + pulse * 0.4);
+        float atten = exp(-vDist * 0.008);
+        float fres = pow(1.0 - abs(dot(normalize(vNormalW), normalize(cameraPosition - vWorld))), 2.0);
+        vec3 col = pulse * (contour * 0.55 + 0.02 + fres * 0.10) * atten;
+        col += vec3(0.002, 0.006, 0.008) * contour * atten;
         gl_FragColor = vec4(col, 1.0);
       }
     `,
     side: THREE.DoubleSide,
-    depthWrite: true,
-    depthTest: true,
   })
 }
 
-/** Marine snow wrapped around the camera; ink = 1.0 means it only sparkles in a wavefront. */
+/** Marine snow that only sparkles when a sonar wavefront passes through it. */
 export function createSnowMaterial(pulse: PulseUniforms): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       ...pulse,
       uCamPos: { value: new THREE.Vector3() },
-      uBox: { value: new THREE.Vector3(150, 90, 170) },
+      uBox: { value: new THREE.Vector3(110, 70, 130) },
     },
     vertexShader: /* glsl */ `
       ${PULSE_GLSL}
@@ -101,18 +166,17 @@ export function createSnowMaterial(pulse: PulseUniforms): THREE.ShaderMaterial {
       varying float vGlow;
       void main() {
         vec3 drift = vec3(
-          sin(uTime * 0.11 + aSeed * 6.283) * 4.0,
-          cos(uTime * 0.07 + aSeed * 12.0) * 2.0,
-          sin(uTime * 0.05 + aSeed * 9.0) * 3.0
+          sin(uTime * 0.09 + aSeed * 6.283) * 3.0,
+          cos(uTime * 0.06 + aSeed * 11.0) * 1.6,
+          sin(uTime * 0.04 + aSeed * 8.0) * 2.5
         );
         vec3 rel = mod(position + drift - uCamPos + uBox * 0.5, uBox) - uBox * 0.5;
         vec3 world = uCamPos + rel;
-        float ink = 1.0;
-        float spark = clamp(length(pulseLight(world)) * ink, 0.0, 2.0);
+        float spark = clamp(pulseAmount(world) * 1.4, 0.0, 2.0);
         vGlow = spark;
         vec4 mv = viewMatrix * vec4(world, 1.0);
-        float size = aSize * (0.7 + spark * 2.0) * (220.0 / max(-mv.z, 1.0));
-        gl_PointSize = clamp(size, 0.4, 6.5);
+        float size = aSize * (0.7 + spark * 1.8) * (160.0 / max(-mv.z, 1.0));
+        gl_PointSize = clamp(size, 0.4, 5.0);
         gl_Position = projectionMatrix * mv;
       }
     `,
@@ -120,10 +184,10 @@ export function createSnowMaterial(pulse: PulseUniforms): THREE.ShaderMaterial {
       varying float vGlow;
       void main() {
         vec2 c = gl_PointCoord - 0.5;
-        float mask = smoothstep(0.5, 0.12, length(c));
+        float mask = smoothstep(0.5, 0.1, length(c));
         float g = min(vGlow, 1.0);
-        vec3 col = mix(vec3(0.30, 0.55, 0.60), vec3(0.95, 1.0, 1.0), g);
-        gl_FragColor = vec4(col * (0.02 + vGlow * 1.0), mask * (0.05 + g * 0.55));
+        vec3 col = mix(vec3(0.28, 0.55, 0.60), vec3(0.92, 1.0, 1.0), g);
+        gl_FragColor = vec4(col * (0.015 + vGlow * 0.9), mask * (0.035 + g * 0.5));
       }
     `,
     transparent: true,
@@ -132,24 +196,50 @@ export function createSnowMaterial(pulse: PulseUniforms): THREE.ShaderMaterial {
   })
 }
 
-/** A thin ring gate. Base is faint; wavefronts and pod calls make it sing. */
-export function createGateMaterial(pulse: PulseUniforms, color: THREE.Color): THREE.ShaderMaterial {
+/** Checkpoint and goal beacons: a quiet standing glow that sonar makes sing. */
+export function createBeaconMaterial(pulse: PulseUniforms, color: THREE.Color, active = 1): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    uniforms: { ...pulse, uColor: { value: color }, uBase: { value: 0.06 }, uFlash: { value: 0 } },
+    uniforms: { ...pulse, uColor: { value: color }, uActive: { value: active }, uFlash: { value: 0 } },
     vertexShader: WORLD_VERTEX,
     fragmentShader: /* glsl */ `
       ${PULSE_GLSL}
       uniform vec3 uColor;
-      uniform float uBase;
+      uniform float uActive;
       uniform float uFlash;
       varying vec3 vWorld;
-      varying vec3 vNormal;
+      varying vec3 vNormalW;
       varying float vDist;
       void main() {
-        vec3 pulse = pulseLight(vWorld);
-        float p = clamp(length(pulse), 0.0, 3.0);
-        float glow = uBase + p * 1.5 + uFlash * 2.4;
-        vec3 col = uColor * glow + vec3(1.0, 0.95, 0.86) * uFlash * 0.7;
+        float pulse = pulseAmount(vWorld);
+        float fres = pow(1.0 - abs(dot(normalize(vNormalW), normalize(cameraPosition - vWorld))), 1.7);
+        float glow = 0.025 + pulse * 0.55 + uFlash * 1.1 + fres * 0.10 * uActive;
+        vec3 col = uColor * glow * uActive + vec3(0.9, 1.0, 1.0) * uFlash * 0.5;
+        gl_FragColor = vec4(col, clamp(glow * 0.75, 0.0, 1.0));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  })
+}
+
+/** Echoes are small warm lights; deliberately the only warm colour in the level. */
+export function createEchoMaterial(pulse: PulseUniforms): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...pulse, uCollected: { value: 0 } },
+    vertexShader: WORLD_VERTEX,
+    fragmentShader: /* glsl */ `
+      ${PULSE_GLSL}
+      uniform float uCollected;
+      varying vec3 vWorld;
+      varying vec3 vNormalW;
+      varying float vDist;
+      void main() {
+        float pulse = pulseAmount(vWorld);
+        float fres = pow(1.0 - abs(dot(normalize(vNormalW), normalize(cameraPosition - vWorld))), 1.5);
+        float glow = (0.35 + fres * 0.55 + pulse * 0.8) * (1.0 - uCollected);
+        vec3 col = mix(vec3(1.0, 0.62, 0.30), vec3(1.0, 0.95, 0.78), fres) * glow;
         gl_FragColor = vec4(col, clamp(glow, 0.0, 1.0));
       }
     `,
@@ -160,133 +250,30 @@ export function createGateMaterial(pulse: PulseUniforms, color: THREE.Color): TH
   })
 }
 
-/** Fresnel-rim material for bones and whales: silhouettes that bloom as a wavefront crosses. */
-export function createRimMaterial(pulse: PulseUniforms, color: THREE.Color, glow = 1): THREE.ShaderMaterial {
+/** A jellyfish bell for the checkpoint creatures. */
+export function createJellyMaterial(pulse: PulseUniforms, color: THREE.Color): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    uniforms: { ...pulse, uColor: { value: color }, uGlow: { value: glow } },
+    uniforms: { ...pulse, uColor: { value: color }, uGlow: { value: 0.30 } },
     vertexShader: WORLD_VERTEX,
     fragmentShader: /* glsl */ `
       ${PULSE_GLSL}
       uniform vec3 uColor;
       uniform float uGlow;
       varying vec3 vWorld;
-      varying vec3 vNormal;
+      varying vec3 vNormalW;
       varying float vDist;
       void main() {
-        float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(cameraPosition - vWorld))), 2.5);
-        vec3 pulse = pulseLight(vWorld);
-        vec3 col = uColor * (0.022 + fres * 0.34) * uGlow + pulse * (0.22 + fres * 0.8);
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-    side: THREE.DoubleSide,
-  })
-}
-
-export function createJellyBellMaterial(pulse: PulseUniforms, color: THREE.Color): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: { ...pulse, uColor: { value: color }, uGlow: { value: 0.02 } },
-    vertexShader: WORLD_VERTEX,
-    fragmentShader: /* glsl */ `
-      ${PULSE_GLSL}
-      uniform vec3 uColor;
-      uniform float uGlow;
-      varying vec3 vWorld;
-      varying vec3 vNormal;
-      varying float vDist;
-      void main() {
-        float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(cameraPosition - vWorld))), 2.0);
-        float bands = 0.55 + 0.45 * sin(vWorld.y * 3.0 - uTime * 1.8);
-        vec3 pulse = pulseLight(vWorld);
-        vec3 col = uColor * (0.12 + fres * 0.55 + bands * 0.18) * uGlow + pulse * 0.16;
-        float alpha = clamp((0.14 + fres * 0.62) * uGlow, 0.0, 1.0);
+        float fres = pow(1.0 - abs(dot(normalize(vNormalW), normalize(cameraPosition - vWorld))), 1.8);
+        float bands = 0.6 + 0.4 * sin(vWorld.y * 4.0 - uTime * 1.4);
+        float pulse = pulseAmount(vWorld);
+        vec3 col = uColor * (0.10 + fres * 0.5 + bands * 0.12) * uGlow + pulseLight(vWorld) * 0.08;
+        float alpha = clamp((0.16 + fres * 0.56) * uGlow, 0.0, 1.0);
         gl_FragColor = vec4(col, alpha);
       }
     `,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-  })
-}
-
-export function createTendrilMaterial(pulse: PulseUniforms, color: THREE.Color): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: { ...pulse, uColor: { value: color }, uGlow: { value: 0.02 } },
-    vertexShader: /* glsl */ `
-      ${PULSE_GLSL}
-      attribute float aFade;
-      attribute float aPhase;
-      varying float vFade;
-      varying vec3 vWorld;
-      void main() {
-        vFade = aFade;
-        vec3 p = position;
-        p.x += sin(uTime * 0.9 + aPhase + position.y * 0.3) * (1.0 - aFade) * 0.45;
-        p.z += cos(uTime * 0.7 + aPhase) * (1.0 - aFade) * 0.25;
-        vec4 world = modelMatrix * vec4(p, 1.0);
-        vWorld = world.xyz;
-        gl_Position = projectionMatrix * viewMatrix * world;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      ${PULSE_GLSL}
-      uniform vec3 uColor;
-      uniform float uGlow;
-      varying float vFade;
-      varying vec3 vWorld;
-      void main() {
-        vec3 pulse = pulseLight(vWorld);
-        vec3 col = uColor * (0.45 + length(pulse) * 0.8) * uGlow * vFade;
-        gl_FragColor = vec4(col, vFade * uGlow * 0.75);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  })
-}
-
-/** A dense curtain of kelp. It sways in the current and parts when the four bursts land. */
-export function createKelpMaterial(pulse: PulseUniforms): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: { ...pulse, uPart: { value: 0 } },
-    vertexShader: /* glsl */ `
-      ${PULSE_GLSL}
-      attribute float aSide;
-      attribute float aPhase;
-      uniform float uPart;
-      varying vec2 vUv;
-      varying vec3 vWorld;
-      void main() {
-        vUv = uv;
-        float h = uv.y;
-        vec3 p = position;
-        p.x += sin(uTime * 0.65 + aPhase + position.y * 0.18) * (0.25 + h * 1.6);
-        p.z += cos(uTime * 0.4 + aPhase) * (0.15 + h * 0.5);
-        p.x += aSide * uPart * (6.0 + h * 28.0);
-        p.z += aSide * uPart * (2.0 + h * 7.0);
-        vec4 world = modelMatrix * instanceMatrix * vec4(p, 1.0);
-        vWorld = world.xyz;
-        gl_Position = projectionMatrix * viewMatrix * world;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      ${PULSE_GLSL}
-      uniform float uPart;
-      varying vec2 vUv;
-      varying vec3 vWorld;
-      void main() {
-        vec3 pulse = pulseLight(vWorld);
-        float tip = smoothstep(0.12, 1.0, vUv.y);
-        vec3 base = mix(vec3(0.002, 0.014, 0.012), vec3(0.035, 0.22, 0.18), tip);
-        vec3 col = base * 0.8 + pulse * (0.10 + tip * 0.30) + vec3(0.008, 0.05, 0.04) * tip * 0.3;
-        float alpha = (0.10 + tip * 0.22) * (1.0 - smoothstep(0.55, 1.0, uPart));
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
     side: THREE.DoubleSide,
   })
 }

@@ -97,7 +97,7 @@ export class Renderer {
     composer.addPass(new RenderPass(scene, camera))
     composer.addPass(this.sanitize)
     // The brief's exact bloom recipe: strength 0.9, radius 0.6, threshold 0.1.
-    this.bloom = new UnrealBloomPass(size, 0.9, 0.6, 0.1)
+    this.bloom = new UnrealBloomPass(size, 0.62, 0.48, 0.18)
     this.bloom.enabled = this.preset.bloom
     composer.addPass(this.bloom)
     composer.addPass(new OutputPass())

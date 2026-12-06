@@ -1,8 +1,13 @@
+/**
+ * Four recyclable sonar wavefronts. Four is enough for the three carried pings plus the one
+ * that may still be travelling when the first charge recharges. All sonar materials share these
+ * uniforms, so a single ping lights every platform edge in the same instant.
+ */
 import * as THREE from 'three'
 import { clamp01 } from './rules'
 
-export const PULSE_SLOTS = 12
-const PULSE_LIFE = 10
+export const PULSE_SLOTS = 4
+export const PULSE_LIFE = 3.2
 
 export type PulseUniforms = {
   uPulseA: { value: THREE.Vector4[] }
@@ -16,21 +21,13 @@ export type ActivePulse = {
   age: number
   radius: number
   strength: number
-  pitch: number
-  amber: boolean
+  tone: number
 }
 
-/**
- * Twelve live wavefronts, exactly as the brief asks: two arrays of 12 Vector4, both initialised
- * with w = -1. A = (origin.xyz, birth), B = (strength, pitch01, amber, active). The oldest slot
- * is recycled when all twelve are in flight. Terrain, snow, gates, kelp and creatures all read
- * these same uniforms, which is why one voice lights the entire trench.
- */
 export class PulseField {
   readonly A: THREE.Vector4[]
   readonly B: THREE.Vector4[]
   readonly uniforms: PulseUniforms
-  private cursor = 0
 
   constructor() {
     this.A = Array.from({ length: PULSE_SLOTS }, () => new THREE.Vector4(0, 0, 0, -1))
@@ -39,21 +36,18 @@ export class PulseField {
       uPulseA: { value: this.A },
       uPulseB: { value: this.B },
       uTime: { value: 0 },
-      uPulseSpeed: { value: 30 },
+      uPulseSpeed: { value: 14 },
     }
   }
 
-  /** Emit a pulse. Returns the slot used. */
-  emit(origin: THREE.Vector3, strength: number, pitch01: number, amber: boolean, time: number): number {
+  emit(origin: THREE.Vector3, strength: number, tone: number, time: number): number {
     let slot = this.A.findIndex(p => p.w < 0)
     if (slot < 0) {
-      // Recycle the oldest live slot rather than the round-robin cursor: deterministic and fair.
       slot = 0
       for (let i = 1; i < PULSE_SLOTS; i += 1) if (this.A[i].w < this.A[slot].w) slot = i
     }
-    this.cursor = (slot + 1) % PULSE_SLOTS
     this.A[slot].set(origin.x, origin.y, origin.z, time)
-    this.B[slot].set(clamp01(strength), clamp01(pitch01), amber ? 1 : 0, 1)
+    this.B[slot].set(clamp01(strength), clamp01(tone), 1, 1)
     return slot
   }
 
@@ -85,14 +79,9 @@ export class PulseField {
         age,
         radius: age * this.uniforms.uPulseSpeed.value,
         strength: this.B[i].x,
-        pitch: this.B[i].y,
-        amber: this.B[i].z > 0.5,
+        tone: this.B[i].y,
       })
     }
     return out
-  }
-
-  get nextCursor(): number {
-    return this.cursor
   }
 }

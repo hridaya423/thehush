@@ -1,9 +1,9 @@
-import type { SaveData, SessionRecord } from '../engine/save'
-import type { CalibrationView, HudState, ResultsView } from '../game/game'
+import type { SaveData, RunRecord } from '../engine/save'
+import type { HudState, ResultsView } from '../game/game'
+import { formatTime } from '../game/rules'
 
 export type UiActions = {
-  dive: () => void
-  diveKeyboard: () => void
+  start: () => void
   resume: () => void
   restart: () => void
   title: () => void
@@ -11,15 +11,10 @@ export type UiActions = {
   settings: (patch: Partial<SaveData>) => void
 }
 
-type Screen = 'boot' | 'title' | 'calibrating' | 'hud' | 'paused' | 'settings' | 'sources' | 'results'
+type Screen = 'boot' | 'title' | 'hud' | 'paused' | 'settings' | 'sources' | 'results'
 
-const LIGHT_COUNT = 30
+const PIPS = 3
 
-/**
- * DOM overlay: title, calibration, HUD, pause, settings, sources and the results card. Every
- * screen is black and high-contrast; nothing flashes and no full-screen brightness ramp is
- * shorter than 300 ms.
- */
 export class Ui {
   screen: Screen = 'boot'
   private readonly root: HTMLElement
@@ -27,10 +22,7 @@ export class Ui {
   private readonly save: SaveData
   private settingsFrom: Screen = 'title'
   private sourcesFrom: Screen = 'title'
-  private lastCalLine = ''
-  private lastHud: Partial<HudState> = {}
-  private lastPod: string | null = null
-  private lastJelly = -1
+  private toastTimer = 0
 
   constructor(actions: UiActions, save: SaveData) {
     this.actions = actions
@@ -39,8 +31,6 @@ export class Ui {
     this.root.innerHTML = this.template()
     this.root.addEventListener('click', event => this.onClick(event))
     this.root.addEventListener('input', event => this.onInput(event))
-    // Capture phase: the game input listens on the window bubble, so this must run first or
-    // Escape would both close Settings and resume the paused dive.
     window.addEventListener('keydown', event => {
       if (event.code === 'Escape' && (this.screen === 'settings' || this.screen === 'sources')) {
         event.preventDefault()
@@ -52,8 +42,6 @@ export class Ui {
     this.show('boot')
   }
 
-  // ─── screens ────────────────────────────────────────────────────────────
-
   show(screen: Screen): void {
     this.screen = screen
     for (const el of this.root.querySelectorAll<HTMLElement>('[data-screen]')) {
@@ -63,23 +51,13 @@ export class Ui {
     }
     this.root.dataset.screen = screen
     requestAnimationFrame(() => {
-      const first = this.root.querySelector<HTMLElement>(`[data-screen="${screen}"] [data-focus]`)
-      first?.focus({ preventScroll: true })
+      this.root.querySelector<HTMLElement>(`[data-screen="${screen}"] [data-focus]`)?.focus({ preventScroll: true })
     })
   }
 
-  showTitle(error?: string): void {
-    const el = this.root.querySelector<HTMLElement>('[data-mic-error]')
-    if (el) {
-      el.textContent = error ?? ''
-      el.hidden = !error
-    }
+  showTitle(): void {
+    this.refreshTitle()
     this.show('title')
-  }
-
-  showCalibration(): void {
-    this.lastCalLine = ''
-    this.show('calibrating')
   }
 
   showHud(): void {
@@ -87,9 +65,7 @@ export class Ui {
     this.show('hud')
   }
 
-  showPause(): void {
-    this.show('paused')
-  }
+  showPause(): void { this.show('paused') }
 
   showSettings(from: Screen): void {
     this.settingsFrom = from
@@ -102,438 +78,268 @@ export class Ui {
     this.show('sources')
   }
 
-  showResults(view: ResultsView, history: SessionRecord[]): void {
-    const date = new Date(view.date)
-    this.text('[data-date]', date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' · ' + date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))
-    const metrics: Array<[string, string, string, number, number, string]> = [
-      ['longest', view.longestNote.toFixed(1), 's', view.longestNote, 30, 'longest held note'],
-      ['target', view.targetTime.toFixed(1), 's', view.targetTime, 30, 'time at or above target'],
-      ['pitch', view.highHz > 0 ? `${Math.round(view.lowHz)}–${Math.round(view.highHz)}` : '—', 'Hz', view.semitones, 24, 'pitch range'],
-      ['voiced', view.voicedTime.toFixed(1), 's', view.voicedTime, 60, 'total voiced time'],
-      ['jelly', `${view.jellyfish}`, `/ ${LIGHT_COUNT}`, view.jellyfish, LIGHT_COUNT, 'jellyfish woken'],
-    ]
-    for (const [key, value, unit, raw, max, label] of metrics) {
-      const metric = this.root.querySelector<HTMLElement>(`[data-metric="${key}"]`)
-      if (metric) metric.innerHTML = `${value}<small>${unit}</small>`
-      const bars = this.root.querySelector<HTMLElement>(`[data-bars="${key}"]`)
-      if (bars) bars.innerHTML = this.bars(history, key, raw, max, label)
-    }
-    this.text('[data-target-pct]', `${Math.round(view.targetPct)}%`)
-    this.text('[data-pitch-st]', `${view.semitones.toFixed(1)} st`)
-    this.text('[data-gates]', `${view.gates}`)
-    this.text('[data-phrases]', `${view.phrases}`)
-    this.show('results')
-  }
-
-  private bars(history: SessionRecord[], key: string, current: number, max: number, label: string): string {
-    const recent = history.slice(-7)
-    const values = recent.map(record => {
-      if (key === 'longest') return record.longestNote
-      if (key === 'target') return record.targetTime
-      if (key === 'pitch') return record.semitones
-      if (key === 'voiced') return record.voicedTime
-      return record.jellyfish
-    })
-    if (values.length === 0) values.push(current)
-    while (values.length < 7) {
-      values.unshift(0)
-      recent.unshift({ date: '' } as SessionRecord)
-    }
-    const ceiling = Math.max(max * 0.25, ...values, current, 0.001)
-    return values
-      .map((value, index) => {
-        const height = Math.max(3, Math.round((value / ceiling) * 100))
-        const record = recent[index]
-        const when = record?.date ? new Date(record.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : ''
-        return `<i style="height:${height}%" title="${label} ${value.toFixed(1)} · ${when}"></i>`
-      })
-      .join('')
-  }
-
-  // ─── live values ────────────────────────────────────────────────────────
-
-  setCalibration(view: CalibrationView): void {
-    if (view.line !== this.lastCalLine) {
-      this.lastCalLine = view.line
-      this.text('[data-cal-line]', view.line)
-    }
-    const progress = this.root.querySelector<HTMLElement>('[data-cal-progress]')
-    if (progress) progress.style.transform = `scaleX(${view.progress})`
-    const meter = this.root.querySelector<HTMLElement>('[data-cal-meter]')
-    if (meter) meter.style.transform = `scaleY(${Math.max(0.02, view.level)})`
-    this.text('[data-cal-time]', `${Math.ceil(10 - view.progress * 10)}`)
+  private refreshTitle(): void {
+    this.text('[data-best-title]', this.save.bestTimeMs === null ? 'no crossing yet' : `best crossing ${formatTime(this.save.bestTimeMs / 1000)}`)
   }
 
   setHud(state: HudState): void {
-    this.setText('section', state.section)
-    this.setText('gates', `${state.gates}/${state.gatesTotal}`)
-    this.setText('jelly', `${state.jelly}/${state.jellyTotal}`)
-    this.setText('hint', state.hint)
-    const voice = this.root.querySelector<HTMLElement>('[data-voice]')
-    if (voice) {
-      const on = Math.round(state.voice * 12)
-      if (Number(voice.dataset.on) !== on) {
-        voice.dataset.on = String(on)
-        for (const [i, tick] of [...voice.querySelectorAll<HTMLElement>('i')].entries()) tick.classList.toggle('is-on', i < on)
-      }
+    this.text('[data-hud-section]', state.section)
+    this.text('[data-hud-platforms]', `${state.platforms} / ${state.platformsTotal}`)
+    this.text('[data-hud-checkpoints]', `${state.checkpoints} / ${state.checkpointsTotal}`)
+    this.text('[data-hud-echoes]', `${state.echoes} / ${state.echoesTotal}`)
+    this.text('[data-hud-depth]', `${Math.round(state.depth)} m`)
+    this.text('[data-hud-time]', formatTime(state.time))
+    this.text('[data-hud-hint]', state.hint)
+    const bar = this.root.querySelector<HTMLElement>('[data-hud-progress]')
+    if (bar) bar.style.width = `${Math.max(2, (state.platforms / state.platformsTotal) * 100)}%`
+    const pips = this.root.querySelectorAll<HTMLElement>('[data-pip]')
+    pips.forEach((pip, i) => {
+      pip.classList.toggle('is-full', i < state.charges)
+      pip.classList.toggle('is-low', state.charges === 0)
+    })
+    const recharge = this.root.querySelector<HTMLElement>('[data-recharge]')
+    if (recharge) {
+      const value = state.charges >= state.maxCharges ? 1 : state.recharge
+      recharge.style.width = `${Math.round(value * 100)}%`
+      recharge.parentElement?.classList.toggle('is-full', state.charges >= state.maxCharges)
     }
-    const pitch = this.root.querySelector<HTMLElement>('[data-pitch]')
-    if (pitch) pitch.style.setProperty('--pitch', String(state.pitch))
-    if (state.jelly !== this.lastJelly) {
-      this.lastJelly = state.jelly
-      const lights = this.root.querySelector<HTMLElement>('[data-lights]')
-      if (lights) {
-        const items = [...lights.querySelectorAll<HTMLElement>('i')]
-        for (const [i, item] of items.entries()) item.classList.toggle('is-on', i < state.jelly)
-      }
-    }
-    const kelp = this.root.querySelector<HTMLElement>('[data-kelp]')
-    if (kelp) {
-      kelp.classList.toggle('is-active', state.kelp.active)
-      kelp.classList.toggle('is-open', state.kelp.open)
-      const dots = kelp.querySelectorAll<HTMLElement>('.kelp-dot')
-      for (const [i, dot] of [...dots].entries()) dot.classList.toggle('is-on', i < state.kelp.count)
-      const count = kelp.querySelector<HTMLElement>('[data-kelp-count]')
-      if (count) count.textContent = state.kelp.open ? 'open' : `${state.kelp.count} / ${state.kelp.needed}`
-    }
-    if (state.pod !== this.lastPod) {
-      this.lastPod = state.pod
-      this.setPod(state.pod)
-    }
-    const keyboard = this.root.querySelector<HTMLElement>('[data-keyboard]')
-    if (keyboard) keyboard.classList.toggle('is-active', state.keyboard)
-    this.lastHud = state
+    this.text('[data-hud-charge-count]', `${state.charges} / ${state.maxCharges}`)
   }
 
   setHush(value: number): void {
-    this.root.style.setProperty('--hush', String(Math.min(1, Math.max(0, value))))
-  }
-
-  setStrain(on: boolean): void {
-    this.root.querySelector('[data-strain]')?.classList.toggle('is-on', on)
-  }
-
-  setPod(text: string | null): void {
-    const el = this.root.querySelector<HTMLElement>('[data-pod]')
-    if (!el) return
-    el.textContent = text ?? ''
-    el.classList.toggle('is-active', !!text)
+    const overlay = this.root.querySelector<HTMLElement>('[data-hush]')
+    if (!overlay) return
+    overlay.style.opacity = String(value)
+    overlay.classList.toggle('is-on', value > 0.01)
   }
 
   setHushText(text: string | null): void {
-    const el = this.root.querySelector<HTMLElement>('[data-hush-text]')
+    this.text('[data-hush-text]', text ?? '')
+  }
+
+  setToast(text: string | null): void {
+    const el = this.root.querySelector<HTMLElement>('[data-toast]')
     if (!el) return
-    el.textContent = text ?? ''
-    el.classList.toggle('is-active', !!text)
+    window.clearTimeout(this.toastTimer)
+    if (!text) {
+      el.classList.remove('is-on')
+      return
+    }
+    el.textContent = text
+    el.classList.add('is-on')
+    this.toastTimer = window.setTimeout(() => el.classList.remove('is-on'), 2600)
   }
 
-  micError(message: string): void {
-    this.showTitle(message)
+  showResults(view: ResultsView, history: RunRecord[]): void {
+    const date = new Date(view.date)
+    this.text('[data-result-kicker]', view.completed ? 'the beacon answered' : 'the dark keeps what it catches')
+    this.text('[data-result-title]', view.completed ? 'you reached the light' : 'a crossing, unfinished')
+    this.text('[data-result-date]', date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) + ' · ' + date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))
+    const metrics: Array<[string, string, string]> = [
+      ['time', formatTime(view.timeMs / 1000), 'crossing time'],
+      ['platforms', `${view.platforms} / ${view.platformsTotal}`, 'platforms reached'],
+      ['pings', `${view.pings}`, 'sonar pings'],
+      ['falls', `${view.falls}`, 'returns from the dark'],
+      ['checkpoints', `${view.checkpoints} / ${view.checkpointsTotal}`, 'jellyfish found'],
+      ['echoes', `${view.echoes} / ${view.echoesTotal}`, 'voices carried'],
+    ]
+    for (const [key, value, label] of metrics) {
+      this.text(`[data-metric="${key}"]`, value)
+      this.text(`[data-metric-label="${key}"]`, label)
+    }
+    const best = this.save.bestTimeMs
+    this.text('[data-result-best]', best === null ? 'first crossing' : `best ${formatTime(best / 1000)}`)
+    const bars = this.root.querySelector<HTMLElement>('[data-history]')
+    if (bars) {
+      const recent = history.slice(-7)
+      const max = Math.max(1, ...recent.map(r => r.timeMs))
+      bars.innerHTML = recent.map((r, i) => {
+        const h = Math.max(4, Math.round((r.timeMs / max) * 100))
+        return `<div class="history-bar" title="${formatTime(r.timeMs / 1000)}"><i style="height:${h}%"></i><span>${i + 1}</span></div>`
+      }).join('')
+    }
+    this.show('results')
   }
-
-  // ─── settings ───────────────────────────────────────────────────────────
-
-  private bindSettings(): void {
-    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-setting-toggle]')) {
-      button.addEventListener('click', () => {
-        const key = button.dataset.settingToggle as 'muted' | 'reducedMotion'
-        this.actions.settings({ [key]: !this.save[key] })
-        this.refreshSettings()
-      })
-    }
-    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-quality]')) {
-      button.addEventListener('click', () => {
-        this.actions.settings({ quality: button.dataset.quality as SaveData['quality'] })
-        this.refreshSettings()
-      })
-    }
-  }
-
-  refreshSettings(): void {
-    const setRange = (name: 'bedVolume' | 'sfxVolume') => {
-      const input = this.root.querySelector<HTMLInputElement>(`[name="${name}"]`)
-      if (!input) return
-      input.value = String(this.save[name])
-      input.style.setProperty('--fill', `${this.save[name] * 100}%`)
-    }
-    setRange('bedVolume')
-    setRange('sfxVolume')
-    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-setting-toggle]')) {
-      const key = button.dataset.settingToggle as 'muted' | 'reducedMotion'
-      button.setAttribute('aria-pressed', String(this.save[key]))
-      const value = button.querySelector('em')
-      if (value) value.textContent = this.save[key] ? 'on' : 'off'
-    }
-    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-quality]')) {
-      button.setAttribute('aria-pressed', String(button.dataset.quality === this.save.quality))
-    }
-  }
-
-  private onInput(event: Event): void {
-    const input = event.target as HTMLInputElement
-    if (input.type !== 'range') return
-    const key = input.name as 'bedVolume' | 'sfxVolume'
-    const value = Number(input.value)
-    input.style.setProperty('--fill', `${value * 100}%`)
-    this.actions.settings({ [key]: value })
-  }
-
-  // ─── events ─────────────────────────────────────────────────────────────
 
   private onClick(event: MouseEvent): void {
-    const target = (event.target as HTMLElement).closest<HTMLElement>('[data-action]')
-    if (!target) return
-    const action = target.dataset.action
-    if (!action) return
+    const target = event.target as HTMLElement
+    const action = target.closest<HTMLElement>('[data-action]')?.dataset.action
+    if (!action) {
+      const back = target.closest<HTMLElement>('[data-back]')
+      if (back) this.back()
+      return
+    }
     switch (action) {
-      case 'dive':
-        target.blur()
-        this.setBusy(true)
-        this.actions.dive()
-        break
-      case 'dive-keyboard':
-        target.blur()
-        this.actions.diveKeyboard()
-        break
-      case 'resume':
-        this.actions.resume()
-        break
-      case 'restart':
-        this.actions.restart()
-        break
-      case 'title':
-        this.actions.title()
-        break
-      case 'pause':
-        this.actions.pause()
-        break
-      case 'settings':
-        this.showSettings(this.screen)
-        break
-      case 'sources':
-        this.showSources()
-        break
-      case 'back':
-        this.back()
-        break
+      case 'start': this.actions.start(); break
+      case 'resume': this.actions.resume(); break
+      case 'restart': this.actions.restart(); break
+      case 'title': this.actions.title(); break
+      case 'pause': this.actions.pause(); break
+      case 'settings': this.actions.settings({}); this.showSettings(this.screen); break
+      case 'sources': this.showSources(); break
+      case 'back': this.back(); break
     }
   }
 
   private back(): void {
-    if (this.screen === 'settings') {
-      this.refreshSettings()
-      this.show(this.settingsFrom === 'paused' ? 'paused' : 'title')
-    } else if (this.screen === 'sources') {
-      this.show(this.sourcesFrom === 'results' ? 'results' : this.sourcesFrom === 'paused' ? 'paused' : 'title')
+    if (this.screen === 'settings') this.show(this.settingsFrom)
+    else if (this.screen === 'sources') this.show(this.sourcesFrom)
+  }
+
+  private onInput(event: Event): void {
+    const el = event.target as HTMLInputElement | HTMLSelectElement
+    const key = el.dataset.setting as keyof SaveData | undefined
+    if (!key) return
+    if (el.type === 'checkbox') this.actions.settings({ [key]: el.checked } as Partial<SaveData>)
+    else if (el.type === 'range') this.actions.settings({ [key]: Number(el.value) } as Partial<SaveData>)
+    else this.actions.settings({ [key]: el.value } as Partial<SaveData>)
+  }
+
+  private bindSettings(): void {
+    this.refreshSettings()
+  }
+
+  private refreshSettings(): void {
+    for (const el of this.root.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-setting]')) {
+      const key = el.dataset.setting as keyof SaveData
+      const value = this.save[key]
+      if (el.type === 'checkbox') (el as HTMLInputElement).checked = value === true
+      else el.value = String(value)
     }
-  }
-
-  setBusy(busy: boolean): void {
-    const button = this.root.querySelector<HTMLButtonElement>('[data-action="dive"]')
-    if (!button) return
-    button.disabled = busy
-    button.textContent = busy ? 'listening for a microphone…' : 'dive'
-  }
-
-  // ─── helpers ────────────────────────────────────────────────────────────
-
-  private setText(key: keyof HudState, value: string): void {
-    if (this.lastHud[key] === value) return
-    const el = this.root.querySelector<HTMLElement>(`[data-hud="${key}"]`)
-    if (el) el.textContent = value
   }
 
   private text(selector: string, value: string): void {
     const el = this.root.querySelector<HTMLElement>(selector)
-    if (el) el.textContent = value
+    if (el && el.textContent !== value) el.textContent = value
   }
 
   private template(): string {
-    const lights = Array.from({ length: LIGHT_COUNT }, () => '<i></i>').join('')
-    const ticks = Array.from({ length: 12 }, () => '<i></i>').join('')
     return /* html */ `
-<section class="screen screen-boot" data-screen="boot">
-  <img class="boot-icon" src="./favicon.png" width="48" height="48" alt="" />
-  <div class="boot-mark">THE HUSH</div>
-  <div class="boot-bar" role="progressbar" aria-label="Loading the trench"><i></i></div>
-  <div class="boot-line">preparing the trench</div>
-</section>
-
-<section class="screen screen-title" data-screen="title">
-  <div class="title-main">
-    <p class="eyebrow">a voice-powered dive</p>
-    <h1 class="wordmark">THE<br />HUSH</h1>
-    <p class="pitch-copy">Around nine in ten people with Parkinson's develop a quiet voice. The treatment works — and it is boring. So we made the drill the game.</p>
-    <p class="pitch-copy strong">Your loudness is the light. A held note is how you swim. A pitch glide is how you steer. No hands.</p>
-    <div class="privacy">
-      <span class="privacy-dot"></span>
-      <span>This game listens to your voice to play. Sound is processed on this device and never leaves it.</span>
-    </div>
-    <div class="cta">
-      <button class="btn btn-primary" data-action="dive" data-focus>dive</button>
-      <button class="btn" data-action="dive-keyboard">dive with keyboard</button>
-    </div>
-    <p class="mic-error" data-mic-error hidden></p>
-    <nav class="title-links">
-      <button data-action="settings">settings</button>
-      <button data-action="sources">sources &amp; safety</button>
-    </nav>
-    <p class="footnote">Inspired by loud-voice therapy. Not endorsed by LSVT Global. Nobody with Parkinson's has tested this game yet.</p>
-  </div>
-  <aside class="title-instrument" aria-label="How your voice becomes the world">
-    <p class="eyebrow">the instrument is you</p>
-    <div class="instrument-row"><span class="instrument-glyph">◉</span><div><b>loudness</b><span>light · speed</span></div></div>
-    <div class="instrument-row"><span class="instrument-glyph">↟</span><div><b>a held note</b><span>forward motion</span></div></div>
-    <div class="instrument-row"><span class="instrument-glyph">↕</span><div><b>pitch</b><span>rise · dive</span></div></div>
-    <div class="instrument-row"><span class="instrument-glyph">◌</span><div><b>silence</b><span>the Hush closes in</span></div></div>
-    <p class="instrument-note">hands free by design<br />five-minute sessions<br />headphones optional</p>
-  </aside>
-</section>
-
-<section class="screen screen-cal" data-screen="calibrating">
-  <div class="cal-inner">
-    <p class="eyebrow">calibrating your voice</p>
-    <p class="cal-line" data-cal-line aria-live="polite">find a comfortable distance from the microphone</p>
-    <div class="cal-meter"><i data-cal-meter></i></div>
-    <div class="cal-progress"><i data-cal-progress></i></div>
-    <p class="cal-time"><b data-cal-time>10</b> seconds</p>
-  </div>
-</section>
-
-<section class="screen screen-hud" data-screen="hud">
-  <div class="hush-vignette" aria-hidden="true"></div>
-  <div class="strain-vignette" data-strain aria-hidden="true"></div>
-  <header class="hud-top">
-    <div class="hud-section"><span class="hud-label">section</span><b data-hud="section">the trench</b></div>
-    <div class="hud-counts">
-      <span class="hud-count"><b data-hud="gates">0/24</b><em>gates</em></span>
-      <span class="hud-count hud-lights"><b data-hud="jelly">0/30</b><em>lights</em><span class="lights" data-lights>${lights}</span></span>
-    </div>
-    <button class="hud-pause" data-action="pause" aria-label="Pause">❚❚</button>
-  </header>
-  <div class="pod-line" data-pod aria-live="polite"></div>
-  <div class="hush-line" data-hush-text aria-live="assertive"></div>
-  <div class="kelp-prompt" data-kelp>
-    <span class="kelp-title">say it loud: I'm on my way.</span>
-    <span class="kelp-dots"><i class="kelp-dot"></i><i class="kelp-dot"></i><i class="kelp-dot"></i><i class="kelp-dot"></i></span>
-    <span class="kelp-count" data-kelp-count>0 / 4</span>
-  </div>
-  <footer class="hud-bottom">
-    <div class="voice-meter"><span class="hud-label">voice</span><div class="ticks" data-voice>${ticks}</div></div>
-    <p class="hud-hint" data-hud="hint"></p>
-    <div class="pitch-meter"><span class="hud-label">pitch</span><div class="pitch-track" data-pitch><i></i></div></div>
-  </footer>
-  <div class="keyboard-flag" data-keyboard>keyboard fallback · space sings · ↑↓ bends</div>
-</section>
-
-<section class="screen screen-pause" data-screen="paused">
-  <div class="modal">
-    <p class="eyebrow">the trench waits</p>
-    <h2>paused</h2>
-    <p class="modal-copy">Take your time. The Hush does not move while you are here.</p>
-    <div class="modal-actions">
-      <button class="btn btn-primary" data-action="resume" data-focus>resume</button>
-      <button class="btn" data-action="restart">restart dive</button>
-      <button class="btn" data-action="settings">settings</button>
-      <button class="btn" data-action="title">surface</button>
-    </div>
-    <p class="key-note">P resumes · space sings · ↑ ↓ bend the note</p>
-  </div>
-</section>
-
-<section class="screen screen-settings" data-screen="settings">
-  <div class="modal modal-wide">
-    <p class="eyebrow">settings</p>
-    <h2>the room around you</h2>
-    <div class="settings-grid">
-      <div class="settings-group">
-        <h3>sound</h3>
-        <label class="slider"><span>ambience</span><input type="range" name="bedVolume" min="0" max="1" step="0.05" /></label>
-        <label class="slider"><span>events</span><input type="range" name="sfxVolume" min="0" max="1" step="0.05" /></label>
-        <div class="setting-row"><span>mute all</span><button class="toggle" data-setting-toggle="muted" aria-pressed="false"><i></i><em>off</em></button></div>
-        <p class="setting-note">All game audio stays quiet beneath your voice and ducks 12 dB whenever you sing.</p>
+      <div class="screen boot" data-screen="boot" aria-hidden="false">
+        <div class="boot-mark">THE HUSH</div>
+        <div class="boot-sub">a sonar platformer</div>
+        <div class="boot-line"><i></i></div>
+        <p class="boot-note">no microphone · no account · nothing leaves this device</p>
       </div>
-      <div class="settings-group">
-        <h3>picture</h3>
-        <div class="setting-row"><span>graphics</span><div class="seg"><button data-quality="low">low</button><button data-quality="medium">medium</button><button data-quality="high">high</button></div></div>
-        <div class="setting-row"><span>reduce camera motion</span><button class="toggle" data-setting-toggle="reducedMotion" aria-pressed="false"><i></i><em>off</em></button></div>
-        <p class="setting-note">No flashing. Every full-screen brightness change is a ramp of 300 ms or longer.</p>
-      </div>
-    </div>
-    <div class="modal-actions row"><button class="btn" data-action="back" data-focus>back</button></div>
-  </div>
-</section>
 
-<section class="screen screen-sources" data-screen="sources">
-  <div class="modal modal-sources">
-    <p class="eyebrow">sources &amp; safety</p>
-    <h2>what this is</h2>
-    <div class="sources-body">
-      <p><b>A practice companion.</b> The Hush turns loud-voice drills — sustained "ah", pitch glides and functional phrases — into a five-minute dive. It is inspired by the structure of LSVT LOUD: 16 one-hour sessions, four times a week for four weeks. It is not that programme, not a replacement for it, and not endorsed by LSVT Global.</p>
-      <p><b>What the research says.</b> Up to 89% of people with Parkinson's develop speech or voice changes. The treatment works, but it is hard to sustain because the drills are repetitive and because a quiet voice is hard to hear. This game gives loudness a visible consequence: light, motion and the shape of the trench.</p>
-      <p><b>Nobody with Parkinson's has tested this game yet.</b> It is a prototype, not evidence. If you have Parkinson's, talk to your speech and language therapist before using it.</p>
-      <p><b>Privacy.</b> The microphone is read through the Web Audio API on this device. Your voice is never uploaded and never written to disk. The six longest phrases are held only in memory and disappear when the tab closes. Session numbers stay in this browser's localStorage.</p>
-      <p><b>Comfort.</b> Hands-free controls are there for tremor. High contrast and no red are deliberate. There is no fail state, no score penalty and no jump scare. If you feel strained or dizzy, stop and rest. The amber edge means "easy. loud, not strained."</p>
-      <p><b>Not a medical device.</b> This is not diagnosis, treatment, or a replacement for a speech and language therapist.</p>
-      <h3>Sources</h3>
-      <ul class="source-list">
-        <li><a href="https://med.stanford.edu/parkinsons/treating-PD/speech-therapy" target="_blank" rel="noreferrer">Stanford Medicine — Speech therapy in Parkinson's</a></li>
-        <li><a href="https://nm.org/conditions-and-care-areas/rehabilitation-services/speech-therapy/Components/specialty-treatments-and-services/LSVT%20LOUD-SPEAK%20OUT" target="_blank" rel="noreferrer">Northwestern Medicine — LSVT LOUD / SPEAK OUT</a></li>
-        <li><a href="https://www.asha.org/siteassets/ebp/value-of-slp-in-treating-people-with-parkinsons-factsheet.pdf" target="_blank" rel="noreferrer">ASHA — Value of the SLP in treating people with Parkinson's (PDF)</a></li>
-      </ul>
-      <p class="credits">Built with Three.js. All geometry, light and sound are procedural. Type: ManusCC0 (CC0 1.0). No generated images or voices.</p>
-    </div>
-    <div class="modal-actions row"><button class="btn" data-action="back" data-focus>back</button></div>
-  </div>
-</section>
+      <section class="screen title-screen" data-screen="title" aria-hidden="true">
+        <header class="title-head">
+          <p class="kicker">a sonar platformer</p>
+          <h1>THE HUSH</h1>
+          <p class="lede">The trench is black. The platforms are there, but you cannot see their edges until a pulse finds them.</p>
+        </header>
+        <div class="title-body">
+          <div class="title-actions">
+            <button class="button primary" data-action="start" data-focus>begin the descent <span>space</span></button>
+            <button class="button" data-action="sources">sources &amp; privacy</button>
+            <button class="button" data-action="settings">settings</button>
+            <p class="best-line" data-best-title>no crossing yet</p>
+          </div>
+          <div class="controls-grid">
+            <div><b>space</b><span>leap + pulse</span></div>
+            <div><b>e</b><span>pulse only</span></div>
+            <div><b>wasd</b><span>move</span></div>
+            <div><b>shift</b><span>run</span></div>
+            <div><b>mouse</b><span>look</span></div>
+            <div><b>p</b><span>pause</span></div>
+          </div>
+        </div>
+        <p class="privacy-line">No microphone. No account. Nothing leaves this device.</p>
+        <p class="footnote">Three pulses. Stand still to recharge one. Reach the beacon. No fail state.</p>
+      </section>
 
-<section class="screen screen-results" data-screen="results">
-  <div class="results">
-    <p class="eyebrow">session complete · <span data-date></span></p>
-    <h2>the pod sings back</h2>
-    <p class="results-sub">Every number below is yours. Nothing left this device.</p>
-    <div class="metric-grid">
-      <article class="metric">
-        <span class="metric-label">longest held note</span>
-        <b class="metric-value" data-metric="longest">0.0<small>s</small></b>
-        <div class="bars" data-bars="longest"></div>
-      </article>
-      <article class="metric">
-        <span class="metric-label">at or above target</span>
-        <b class="metric-value" data-metric="target">0.0<small>s</small></b>
-        <span class="metric-sub"><b data-target-pct>0%</b> of voiced time</span>
-        <div class="bars" data-bars="target"></div>
-      </article>
-      <article class="metric">
-        <span class="metric-label">pitch range</span>
-        <b class="metric-value" data-metric="pitch">—<small>Hz</small></b>
-        <span class="metric-sub"><b data-pitch-st>0.0 st</b> lowest to highest</span>
-        <div class="bars" data-bars="pitch"></div>
-      </article>
-      <article class="metric">
-        <span class="metric-label">total voiced time</span>
-        <b class="metric-value" data-metric="voiced">0.0<small>s</small></b>
-        <div class="bars" data-bars="voiced"></div>
-      </article>
-      <article class="metric">
-        <span class="metric-label">jellyfish woken</span>
-        <b class="metric-value" data-metric="jelly">0<small>/ 30</small></b>
-        <div class="bars" data-bars="jelly"></div>
-      </article>
-      <article class="metric metric-notes">
-        <span class="metric-label">this dive</span>
-        <span class="metric-sub"><b data-gates>0</b> gates passed</span>
-        <span class="metric-sub"><b data-phrases>0</b> phrases kept in memory</span>
-        <span class="metric-sub">last 7 sessions · small bars</span>
-      </article>
-    </div>
-    <div class="results-actions">
-      <button class="btn btn-primary" data-action="restart" data-focus>dive again</button>
-      <button class="btn" data-action="title">surface</button>
-      <button class="btn" data-action="sources">sources &amp; safety</button>
-    </div>
-    <p class="disclaimer">A practice companion. Not a medical device and not a replacement for a speech and language therapist.</p>
-  </div>
-</section>`
+      <section class="screen hud" data-screen="hud" aria-hidden="true">
+        <div class="hud-top">
+          <div class="hud-section"><span class="micro">section</span><b data-hud-section>the shelf</b></div>
+          <div class="hud-progress-wrap"><div class="hud-progress"><i data-hud-progress></i></div><span data-hud-platforms>1 / 42</span></div>
+          <div class="hud-time"><span class="micro">crossing</span><b data-hud-time>0:00</b></div>
+          <button class="pause-button" data-action="pause" aria-label="Pause">P · pause</button>
+        </div>
+        <div class="charge-panel">
+          <div class="charge-head"><span class="micro">sonar</span><b data-hud-charge-count>3 / 3</b></div>
+          <div class="pips">${Array.from({ length: PIPS }, () => '<i data-pip class="pip is-full"></i>').join('')}</div>
+          <div class="recharge-track"><i data-recharge></i></div>
+          <div class="charge-key">space · e</div>
+        </div>
+        <div class="hud-bottom">
+          <div class="hint" data-hud-hint>space leaps and sends a pulse.</div>
+          <div class="hud-stats">
+            <span>checkpoints <b data-hud-checkpoints>1 / 5</b></span>
+            <span>echoes <b data-hud-echoes>0 / 6</b></span>
+            <span>depth <b data-hud-depth>0 m</b></span>
+          </div>
+        </div>
+        <div class="toast" data-toast role="status"></div>
+        <div class="hush-overlay" data-hush><p data-hush-text></p></div>
+      </section>
+
+      <section class="screen panel-screen" data-screen="paused" aria-hidden="true">
+        <div class="panel">
+          <p class="kicker">the water waits</p>
+          <h2>paused</h2>
+          <p class="panel-copy">Take a breath. The platforms will still be there, invisible as ever.</p>
+          <div class="panel-actions">
+            <button class="button primary" data-action="resume" data-focus>return to the dark</button>
+            <button class="button" data-action="restart">restart the descent</button>
+            <button class="button" data-action="settings">settings</button>
+            <button class="button quiet" data-action="title">return to title</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="screen panel-screen" data-screen="settings" aria-hidden="true">
+        <div class="panel wide">
+          <p class="kicker">comforts</p>
+          <h2>settings</h2>
+          <div class="settings-grid">
+            <label>ambience <input type="range" min="0" max="1" step="0.01" data-setting="bedVolume"><output>low · high</output></label>
+            <label>effects <input type="range" min="0" max="1" step="0.01" data-setting="sfxVolume"><output>low · high</output></label>
+            <label class="check"><input type="checkbox" data-setting="muted"> mute all sound</label>
+            <label>quality <select data-setting="quality"><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></label>
+            <label class="check"><input type="checkbox" data-setting="reducedMotion"> reduce camera motion</label>
+            <label class="check"><input type="checkbox" data-setting="invertY"> invert mouse y</label>
+            <label>mouse sensitivity <input type="range" min="0.3" max="2" step="0.05" data-setting="sensitivity"><output>slow · fast</output></label>
+          </div>
+          <div class="panel-actions"><button class="button primary" data-action="back" data-focus>back</button></div>
+        </div>
+      </section>
+
+      <section class="screen panel-screen" data-screen="sources" aria-hidden="true">
+        <div class="panel wide">
+          <p class="kicker">sources &amp; privacy</p>
+          <h2>a quiet, local game</h2>
+          <div class="sources-copy">
+            <p><b>No microphone.</b> The sonar is a key press, not a recording. This game never asks for microphone permission and never listens.</p>
+            <p><b>No account, no tracking.</b> Settings and run history stay in this browser's local storage. There are no analytics, ads or remote saves. Clearing site data erases everything.</p>
+            <p><b>One optional network request.</b> If a Mirelo ambience loop is configured at build time, the game fetches that audio file. Without it, every sound is synthesized in the browser.</p>
+            <p><b>Not a medical device.</b> THE HUSH is a game about attention and the dark, not a diagnosis, treatment or substitute for care.</p>
+          </div>
+          <div class="panel-actions"><button class="button primary" data-action="back" data-focus>back</button></div>
+        </div>
+      </section>
+
+      <section class="screen results-screen" data-screen="results" aria-hidden="true">
+        <div class="results-card">
+          <p class="kicker" data-result-kicker>the beacon answered</p>
+          <h2 data-result-title>you reached the light</h2>
+          <p class="result-date" data-result-date></p>
+          <div class="result-metrics">
+            <div><span>time</span><b data-metric="time">0:00</b><small data-metric-label="time"></small></div>
+            <div><span>platforms</span><b data-metric="platforms">1 / 42</b><small data-metric-label="platforms"></small></div>
+            <div><span>pings</span><b data-metric="pings">0</b><small data-metric-label="pings"></small></div>
+            <div><span>falls</span><b data-metric="falls">0</b><small data-metric-label="falls"></small></div>
+            <div><span>checkpoints</span><b data-metric="checkpoints">1 / 5</b><small data-metric-label="checkpoints"></small></div>
+            <div><span>echoes</span><b data-metric="echoes">0 / 6</b><small data-metric-label="echoes"></small></div>
+          </div>
+          <div class="result-history"><div class="history-head"><span>recent crossings</span><b data-result-best>first crossing</b></div><div class="history" data-history></div></div>
+          <div class="panel-actions">
+            <button class="button primary" data-action="restart" data-focus>dive again</button>
+            <button class="button" data-action="title">title</button>
+            <button class="button quiet" data-action="sources">sources</button>
+          </div>
+          <p class="privacy-line">No microphone. No tracking. Nothing left this device.</p>
+        </div>
+      </section>
+    `
   }
 }
