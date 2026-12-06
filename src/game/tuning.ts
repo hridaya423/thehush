@@ -1,48 +1,74 @@
 import { CONFIG, DEFAULT_CONFIG } from './config'
 
 type Mode = 'LIVE' | 'NEXT_ACTION' | 'NEXT_RUN'
-type Boundary = 'jump' | 'dash' | 'run'
-type Control = { id: string; type: 'number'; category: string; label: string; description: string; unit: string;
-  default: number; min: number; max: number; step: number; applyMode: Mode; integrity: 'COSMETIC' | 'GAMEPLAY' }
-type Binding = { control: Control; boundary?: Boundary; read(): number; write(value: number): void }
+type Control = {
+  id: string
+  type: 'number'
+  category: string
+  label: string
+  description: string
+  unit: string
+  default: number
+  min: number
+  max: number
+  step: number
+  applyMode: Mode
+  integrity: 'COSMETIC' | 'GAMEPLAY'
+}
+type Binding = { control: Control; read(): number; write(value: number): void }
 
 const bindings: Binding[] = []
-function number<S extends keyof typeof CONFIG>(section: S, key: keyof typeof CONFIG[S] & string,
-  label: string, min: number, max: number, step: number, unit: string, boundary?: Boundary): void {
-  const values = CONFIG[section] as Record<string, number>
-  const defaults = DEFAULT_CONFIG[section] as Record<string, number>
-  bindings.push({ control: Object.freeze({ id: `${section}.${key}`, type: 'number', category: section === 'player' ? 'Movement' : section === 'camera' ? 'Camera' : 'Run',
-    label, description: boundary === 'jump' ? 'Applies when the next jump starts.' : boundary === 'dash' ? 'Applies when the next dash starts.' : boundary === 'run' ? 'Applies when a new run starts.' : 'Updates this preview immediately.',
-    unit, default: defaults[key], min, max, step,
-    applyMode: boundary === 'run' ? 'NEXT_RUN' : boundary ? 'NEXT_ACTION' : 'LIVE',
-    integrity: section === 'camera' ? 'COSMETIC' : 'GAMEPLAY' }), boundary,
-    read: () => values[key], write: value => { values[key] = value } })
+function number(section: 'voice' | 'hush' | 'gates' | 'kelp', key: string, label: string, min: number, max: number, step: number, unit: string): void {
+  const values = CONFIG[section] as unknown as Record<string, number>
+  const defaults = DEFAULT_CONFIG[section] as unknown as Record<string, number>
+  bindings.push({
+    control: Object.freeze({
+      id: `${section}.${key}`,
+      type: 'number',
+      category: section === 'voice' ? 'Voice' : section === 'hush' ? 'The Hush' : section === 'gates' ? 'Sheet music' : 'Kelp wall',
+      label,
+      description: 'Updates this preview immediately.',
+      unit,
+      default: defaults[key],
+      min,
+      max,
+      step,
+      applyMode: 'LIVE',
+      integrity: 'GAMEPLAY',
+    }),
+    read: () => values[key],
+    write: value => {
+      values[key] = value
+    },
+  })
 }
-number('player', 'walkSpeed', 'Walking speed', 1, 14, 0.5, 'm/s')
-number('player', 'sprintSpeed', 'Sprint speed', 1, 20, 0.5, 'm/s')
-number('player', 'acceleration', 'Acceleration', 12, 120, 1, '')
-number('player', 'airControl', 'Air control', 0, 1, 0.05, '')
-number('player', 'jumpSpeed', 'Jump strength', 4, 16, 0.5, 'm/s', 'jump')
-number('player', 'dashSpeed', 'Dash speed', 8, 30, 1, 'm/s', 'dash')
-number('player', 'dashTime', 'Dash duration', 0.08, 0.4, 0.02, 's', 'dash')
-number('camera', 'fov', 'Field of view', 40, 100, 1, '°')
-number('camera', 'distance', 'Camera distance', 3, 12, 0.1, 'm')
-number('camera', 'follow', 'Camera follow speed', 2, 20, 1, '')
-number('run', 'seconds', 'Time limit', 30, 300, 10, 's', 'run')
-number('run', 'lives', 'Starting lives', 1, 10, 1, '', 'run')
+
+number('voice', 'speedBase', 'Silent drift speed', 1, 8, 0.5, 'm/s')
+number('voice', 'speedRange', 'Voice speed range', 4, 20, 0.5, 'm/s')
+number('voice', 'heightMax', 'Pitch steering height', 2, 14, 0.5, 'm')
+number('voice', 'pulseInterval', 'Pulse interval', 0.1, 1, 0.05, 's')
+number('voice', 'pulseSpeed', 'Wavefront speed', 10, 60, 1, 'm/s')
+number('hush', 'start', 'Hush begins', 1, 5, 0.1, 's')
+number('hush', 'full', 'Hush fully closed', 4, 15, 0.5, 's')
+number('gates', 'radius', 'Gate radius', 3, 8, 0.5, 'm')
+number('kelp', 'bursts', 'Bursts to part', 2, 8, 1, '')
+number('kelp', 'window', 'Burst window', 2, 10, 0.5, 's')
 
 const byId = new Map(bindings.map(binding => [binding.control.id, binding]))
 let requested = Object.fromEntries(bindings.map(({ control }) => [control.id, control.default]))
-const valid = (values: Record<string, number>) => values['player.walkSpeed'] <= values['player.sprintSpeed']
 
-let unranked = false
-const gameplayModified = () => bindings.some(binding => binding.control.integrity === 'GAMEPLAY' && binding.read() !== binding.control.default)
+function valid(values: Record<string, number>): boolean {
+  return values['hush.full'] > values['hush.start'] + 0.9
+}
 
 export const tuning = {
-  get unranked(): boolean { return unranked },
+  unranked: false,
   controls: Object.freeze(bindings.map(binding => binding.control)),
   read() {
-    return { requested: { ...requested }, active: Object.fromEntries(bindings.map(binding => [binding.control.id, binding.read()])) }
+    return {
+      requested: { ...requested },
+      active: Object.fromEntries(bindings.map(binding => [binding.control.id, binding.read()])),
+    }
   },
   apply(patch: unknown): void {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Invalid patch')
@@ -56,20 +82,16 @@ export const tuning = {
     }
     const candidate = { ...requested, ...patch } as Record<string, number>
     const nextActive = this.read().active
-    for (const [id, value] of entries) if (byId.get(id)!.control.applyMode === 'LIVE') nextActive[id] = value
-    if (!valid(candidate) || !valid(nextActive)) throw new Error('Walking speed must not exceed sprint speed')
-    // All writes are simple assignments, synchronously committed before the next
-    // physics/render callback. No engine callbacks run during this transaction.
+    for (const [id, value] of entries) nextActive[id] = value
+    if (!valid(candidate) || !valid(nextActive)) throw new Error('The Hush must fully close at least 0.9 s after it begins')
     requested = candidate
     for (const [id, value] of entries) {
       const binding = byId.get(id)!
-      if (binding.control.applyMode === 'LIVE') binding.write(value)
+      binding.write(value)
     }
-    unranked ||= gameplayModified()
   },
-  activate(boundary: Boundary): void {
-    for (const binding of bindings) if (binding.boundary === boundary) binding.write(requested[binding.control.id])
-    // Reset only at a new run; resetting values mid-run cannot restore eligibility.
-    unranked = boundary === 'run' ? gameplayModified() : unranked || gameplayModified()
+  activate(_boundary: 'jump' | 'dash' | 'run'): void {
+    // All voice-game controls are live; the boundary exists for the preview adapter.
+    void _boundary
   },
 }

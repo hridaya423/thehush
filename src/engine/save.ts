@@ -1,49 +1,70 @@
 /**
- * Versioned local save. Everything the player keeps between sessions lives in one JSON record so
- * it is easy to migrate. Corrupt or foreign data falls back to defaults instead of crashing.
+ * Local-only settings and session history. Everything stays in this browser: the game never
+ * uploads voice, phrases or results. Corrupt or foreign data falls back to defaults.
  */
-export type Locale = 'en' | 'zh-CN'
 export type Quality = 'low' | 'medium' | 'high'
 
-export type ScoreEntry = { name: string; score: number; seconds: number; at: number }
-
-export type SaveData = {
-  version: 1
-  /** '' = never chosen; the game follows the browser language until the player picks one. */
-  locale: Locale | ''
-  musicVolume: number
-  sfxVolume: number
-  muted: boolean
-  sensitivity: number
-  invertY: boolean
-  quality: Quality
-  reducedMotion: boolean
-  tutorialDone: boolean
-  playerName: string
-  leaderboard: ScoreEntry[]
+export type SessionRecord = {
+  /** ISO timestamp of when the dive finished. */
+  date: string
+  longestNote: number
+  targetTime: number
+  targetPct: number
+  lowHz: number
+  highHz: number
+  semitones: number
+  voicedTime: number
+  jellyfish: number
 }
 
-export const SAVE_KEY = 'game3d.save'
-export const LEADERBOARD_SIZE = 10
+export type SaveData = {
+  version: 2
+  bedVolume: number
+  sfxVolume: number
+  muted: boolean
+  quality: Quality
+  reducedMotion: boolean
+  hasDived: boolean
+  /** Newest last. Fourteen are kept; the results card shows the last seven. */
+  history: SessionRecord[]
+}
+
+export const SAVE_KEY = 'thehush.save.v2'
+export const HISTORY_SIZE = 14
 
 export function defaultSave(): SaveData {
   return {
-    version: 1,
-    locale: '',
-    musicVolume: 0.7,
-    sfxVolume: 0.8,
+    version: 2,
+    bedVolume: 0.65,
+    sfxVolume: 0.75,
     muted: false,
-    sensitivity: 1,
-    invertY: false,
     quality: 'high',
     reducedMotion: false,
-    tutorialDone: false,
-    playerName: 'PLAYER',
-    leaderboard: [],
+    hasDived: false,
+    history: [],
   }
 }
 
 const clamp01 = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fallback)
+const finite = (v: unknown, fallback = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
+const nonNegative = (v: unknown) => Math.max(0, finite(v))
+
+function parseRecord(raw: unknown): SessionRecord | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Partial<SessionRecord>
+  if (typeof r.date !== 'string' || !Number.isFinite(Date.parse(r.date))) return null
+  return {
+    date: new Date(Date.parse(r.date)).toISOString(),
+    longestNote: nonNegative(r.longestNote),
+    targetTime: nonNegative(r.targetTime),
+    targetPct: Math.min(100, nonNegative(r.targetPct)),
+    lowHz: nonNegative(r.lowHz),
+    highHz: nonNegative(r.highHz),
+    semitones: nonNegative(r.semitones),
+    voicedTime: nonNegative(r.voicedTime),
+    jellyfish: Math.min(30, Math.round(nonNegative(r.jellyfish))),
+  }
+}
 
 /** Parse untrusted stored JSON into a valid SaveData (pure; unit tested). */
 export function parseSave(raw: string | null): SaveData {
@@ -57,31 +78,25 @@ export function parseSave(raw: string | null): SaveData {
   } catch {
     return base
   }
-  if (data.version !== 1) return base
-  const board = Array.isArray(data.leaderboard) ? data.leaderboard : []
+  if (data.version !== 2) return base
+  const history = Array.isArray(data.history)
+    ? data.history.map(parseRecord).filter((r): r is SessionRecord => !!r).slice(-HISTORY_SIZE)
+    : []
   return {
-    version: 1,
-    locale: data.locale === 'en' || data.locale === 'zh-CN' ? data.locale : '',
-    musicVolume: clamp01(data.musicVolume, base.musicVolume),
+    version: 2,
+    bedVolume: clamp01(data.bedVolume, base.bedVolume),
     sfxVolume: clamp01(data.sfxVolume, base.sfxVolume),
     muted: data.muted === true,
-    sensitivity: typeof data.sensitivity === 'number' && data.sensitivity >= 0.2 && data.sensitivity <= 3 ? data.sensitivity : base.sensitivity,
-    invertY: data.invertY === true,
     quality: data.quality === 'low' || data.quality === 'medium' || data.quality === 'high' ? data.quality : base.quality,
     reducedMotion: data.reducedMotion === true,
-    tutorialDone: data.tutorialDone === true,
-    playerName: typeof data.playerName === 'string' && data.playerName.trim() ? data.playerName.trim().slice(0, 16) : base.playerName,
-    leaderboard: board
-      .filter((e): e is ScoreEntry => !!e && typeof e === 'object' && typeof (e as ScoreEntry).name === 'string' && Number.isFinite((e as ScoreEntry).score))
-      .map(e => ({ name: e.name.slice(0, 16), score: Math.max(0, Math.floor(e.score)), seconds: Number.isFinite(e.seconds) ? e.seconds : 0, at: Number.isFinite(e.at) ? e.at : 0 }))
-      .slice(0, LEADERBOARD_SIZE),
+    hasDived: data.hasDived === true,
+    history,
   }
 }
 
-/** Insert a run into a bounded, deterministically ordered leaderboard (higher score, then faster, then earlier). */
-export function insertScore(board: ScoreEntry[], entry: ScoreEntry): { board: ScoreEntry[]; rank: number } {
-  const next = [...board, entry].sort((a, b) => b.score - a.score || a.seconds - b.seconds || a.at - b.at).slice(0, LEADERBOARD_SIZE)
-  return { board: next, rank: next.indexOf(entry) }
+/** Append a record, keeping only the most recent fourteen sessions. */
+export function appendSession(history: SessionRecord[], record: SessionRecord): SessionRecord[] {
+  return [...history, record].slice(-HISTORY_SIZE)
 }
 
 export class SaveStore {
@@ -98,11 +113,23 @@ export class SaveStore {
   }
 
   update(patch: Partial<SaveData>): void {
-    this.data = { ...this.data, ...patch }
+    // Mutate in place: the UI keeps a reference to this object for live settings.
+    Object.assign(this.data, patch)
     try {
       this.storage?.setItem(SAVE_KEY, JSON.stringify(this.data))
     } catch {
       // Private browsing or quota: the game keeps working with in-memory settings.
     }
+  }
+
+  addSession(record: SessionRecord): SessionRecord[] {
+    this.data.hasDived = true
+    this.data.history = appendSession(this.data.history, record)
+    try {
+      this.storage?.setItem(SAVE_KEY, JSON.stringify(this.data))
+    } catch {
+      // in-memory only
+    }
+    return this.data.history
   }
 }

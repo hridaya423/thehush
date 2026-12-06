@@ -1,408 +1,509 @@
 import * as THREE from 'three'
-import type { Physics } from '../engine/physics'
-import { RAPIER } from '../engine/physics'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { CONFIG } from './config'
+import { DivePath } from './path'
+import { PulseField } from './pulses'
+import { buildLayout, damp, smoothstep, type GateSpec, type JellySpec, type LevelLayout } from './rules'
+import {
+  createGateMaterial,
+  createJellyBellMaterial,
+  createKelpMaterial,
+  createRimMaterial,
+  createSnowMaterial,
+  createTendrilMaterial,
+  createTerrainMaterial,
+} from './shaders'
 
-/**
- * Procedural sky-islands level. Everything is built from primitives and a seeded RNG, so the
- * starter ships no model files and the layout is identical on every load.
- *
- * To make a different level, edit ISLANDS / LINKS: stepping stones are generated automatically
- * so every link stays jumpable with the tuning in config.ts.
- */
-export type Island = { x: number; z: number; top: number; r: number; cores: number; decor?: boolean }
-type Link = { a: number; b: number; kind: 'stones' | 'mover' }
+const PALETTE = [0x7ef9ff, 0x8de8c8, 0xb9a7ff, 0x6fd3ff, 0xffd08a, 0xa8ffe0]
 
-export const ISLANDS: Island[] = [
-  { x: 0, z: 0, top: 0, r: 7, cores: 2, decor: true },
-  { x: 15, z: 3, top: 1.5, r: 4, cores: 2, decor: true },
-  { x: 24, z: -8, top: 3.2, r: 3.5, cores: 2 },
-  { x: 14, z: -19, top: 4.8, r: 4.5, cores: 2, decor: true },
-  { x: 0, z: -27, top: 6.5, r: 5, cores: 2, decor: true },
-  { x: -15, z: -16, top: 4.5, r: 4, cores: 2, decor: true },
-  { x: -23, z: 1, top: 2.8, r: 3.5, cores: 2 },
-  { x: -11, z: 17, top: 1.2, r: 4.5, cores: 2, decor: true },
-  { x: 7, z: 17, top: 2.5, r: 3.5, cores: 2 },
-  // Summit: reached by the lift from island 4.
-  { x: 0, z: -12, top: 10.5, r: 3, cores: 3 },
-]
-
-const LINKS: Link[] = [
-  { a: 0, b: 1, kind: 'stones' },
-  { a: 1, b: 2, kind: 'stones' },
-  { a: 2, b: 3, kind: 'stones' },
-  { a: 3, b: 4, kind: 'stones' },
-  { a: 4, b: 5, kind: 'stones' },
-  { a: 5, b: 6, kind: 'stones' },
-  { a: 6, b: 7, kind: 'mover' },
-  { a: 7, b: 8, kind: 'stones' },
-  { a: 8, b: 0, kind: 'stones' },
-  { a: 4, b: 9, kind: 'mover' },
-]
-
-const STONE = 1.8
-const MAX_GAP = 2.3
-const MAX_RISE = 1.05
-
-export const PALETTE = {
-  skyTop: new THREE.Color('#2f6fd6'),
-  horizon: new THREE.Color('#ffd9b0'),
-  grass: new THREE.Color('#79cf6e'),
-  grassDark: new THREE.Color('#4fae5e'),
-  rock: new THREE.Color('#8b6b58'),
-  rockDark: new THREE.Color('#5d4639'),
-  stone: new THREE.Color('#e3cfa6'),
-  leaf: [new THREE.Color('#3f9a57'), new THREE.Color('#5bb85d'), new THREE.Color('#e0a44a')],
-  trunk: new THREE.Color('#7a4f35'),
-  crystal: new THREE.Color('#7ee8ff'),
-}
-
-/** Mulberry32: tiny deterministic RNG so the level never changes between loads. */
-export function rng(seed: number): () => number {
-  let a = seed >>> 0
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0
-    let t = a
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
-
-/**
- * Plan stepping stones between two islands so every hop fits the jump: the smallest count whose
- * edge-to-edge gap and per-hop rise are within MAX_GAP / MAX_RISE. Pure; unit tested.
- */
-export function planStones(a: Island, b: Island): { x: number; z: number; top: number }[] {
-  const dx = b.x - a.x
-  const dz = b.z - a.z
-  const d = Math.hypot(dx, dz)
-  const gap = d - a.r - b.r
-  const dy = b.top - a.top
-  let n = 0
-  while ((gap - n * STONE) / (n + 1) > MAX_GAP || Math.abs(dy) / (n + 1) > MAX_RISE) n += 1
-  const g = (gap - n * STONE) / (n + 1)
-  const out: { x: number; z: number; top: number }[] = []
-  for (let i = 1; i <= n; i += 1) {
-    const along = a.r + g * i + STONE * (i - 0.5)
-    out.push({ x: a.x + (dx / d) * along, z: a.z + (dz / d) * along, top: a.top + (dy * i) / (n + 1) })
-  }
-  return out
-}
-
-export type MovingPlatform = {
+export type GateView = {
+  spec: GateSpec
   mesh: THREE.Mesh
-  body: RAPIER.RigidBody
-  from: THREE.Vector3
-  to: THREE.Vector3
-  period: number
-  phase: number
-  /** Movement applied during the last fixed step; the player adds it while standing on top. */
-  delta: THREE.Vector3
-  half: THREE.Vector3
+  material: THREE.ShaderMaterial
+  flare: number
+  passed: boolean
+  position: THREE.Vector3
 }
 
-export type DroneRoute = { center: THREE.Vector3; radius: number; phase: number; dir: 1 | -1 }
+export type JellyView = {
+  spec: JellySpec
+  group: THREE.Group
+  bell: THREE.ShaderMaterial
+  tendrils: THREE.ShaderMaterial
+  glow: number
+  woken: boolean
+  phase: number
+  baseY: number
+  color: THREE.Color
+  position: THREE.Vector3
+}
 
+export type WhaleView = {
+  group: THREE.Group
+  material: THREE.ShaderMaterial
+  eyeMaterial: THREE.MeshBasicMaterial
+  angle: number
+  radius: number
+  speed: number
+  y: number
+  phase: number
+  glow: number
+  phrase: number
+}
+
+/**
+ * The whole dive: a black trench that only exists where a sonar wavefront touches it, a whale
+ * skeleton to swim through, thirty jellyfish, twenty-four sheet-music gates, the kelp wall and
+ * the finale basin with five whales. Everything is procedural geometry and custom shaders.
+ */
 export class World {
   readonly scene = new THREE.Scene()
-  readonly sun: THREE.DirectionalLight
-  readonly spawn = new THREE.Vector3(0, 1.2, 3)
-  readonly coreSpots: THREE.Vector3[] = []
-  readonly droneRoutes: DroneRoute[] = []
-  readonly movers: MovingPlatform[] = []
-  private clouds: THREE.Object3D[] = []
+  readonly path = new DivePath()
+  readonly layout: LevelLayout
+  readonly pulses = new PulseField()
+  readonly gates: GateView[] = []
+  readonly jelly: JellyView[] = []
+  readonly whales: WhaleView[] = []
+  private readonly kelpMaterial: THREE.ShaderMaterial
+  private readonly kelpText: THREE.Sprite
+  private readonly basinCenter: THREE.Vector3
+  private kelpPart = 0
+  private kelpTarget = 0
+  private whaleActive = false
+  private snow: THREE.Points
 
-  constructor(private readonly physics: Physics, shadowMapSize: number) {
-    const random = rng(1337)
-    this.scene.background = PALETTE.horizon.clone()
-    this.scene.fog = new THREE.Fog(PALETTE.horizon, 45, 150)
-
-    this.scene.add(this.makeSky())
-    this.scene.add(new THREE.HemisphereLight('#cfe8ff', '#6b5242', 1.0))
-    this.sun = new THREE.DirectionalLight('#fff0d8', 2.1)
-    this.sun.castShadow = true
-    this.sun.shadow.mapSize.set(shadowMapSize, shadowMapSize)
-    const cam = this.sun.shadow.camera
-    cam.left = cam.bottom = -26
-    cam.right = cam.top = 26
-    cam.near = 1
-    cam.far = 90
-    this.sun.shadow.bias = -0.0004
-    this.sun.shadow.normalBias = 0.03
-    this.scene.add(this.sun, this.sun.target)
-
-    ISLANDS.forEach((island, i) => this.addIsland(island, i, random))
-    for (const link of LINKS) {
-      const a = ISLANDS[link.a]
-      const b = ISLANDS[link.b]
-      if (link.kind === 'stones') this.addStones(a, b, random)
-      else this.addMover(a, b, link.a * 7 + link.b)
-    }
-    this.addClouds(random)
-    this.addDistantIslands(random)
-
-    // Patrol drones circle over the larger islands (never the spawn hub); the summit gets a tight guard.
-    for (const i of [1, 3, 5, 7]) {
-      const isl = ISLANDS[i]
-      this.droneRoutes.push({ center: new THREE.Vector3(isl.x, isl.top + 1.1, isl.z), radius: isl.r * 0.62, phase: random() * Math.PI * 2, dir: random() > 0.5 ? 1 : -1 })
-    }
-    const summit = ISLANDS[9]
-    this.droneRoutes.push({ center: new THREE.Vector3(summit.x, summit.top + 1.1, summit.z), radius: 1.9, phase: 0, dir: 1 })
+  constructor() {
+    this.layout = buildLayout(this.path.length)
+    this.scene.background = new THREE.Color(0x000000)
+    this.scene.fog = new THREE.FogExp2(0x000000, 0.005)
+    this.basinCenter = this.path.pointAt(this.layout.finaleS)
+    this.buildTerrain()
+    this.snow = this.buildSnow()
+    this.buildSkeleton()
+    this.buildRocks()
+    this.buildGates()
+    this.buildJellyfish()
+    const kelp = this.buildKelp()
+    this.kelpMaterial = kelp.material
+    this.kelpText = kelp.text
+    this.buildWhales()
   }
 
-  /** Per-frame ambience (clouds, shadow frustum follows the player). */
-  update(dt: number, focus: THREE.Vector3): void {
-    for (const c of this.clouds) {
-      c.position.x += dt * (c.userData.speed as number)
-      if (c.position.x > 120) c.position.x = -120
-    }
-    this.sun.position.set(focus.x + 18, focus.y + 34, focus.z + 12)
-    this.sun.target.position.copy(focus)
-  }
-
-  /** Advance moving platforms by one fixed step and record their movement. */
-  stepMovers(elapsed: number): void {
-    for (const m of this.movers) {
-      // Ease in-out ping-pong with a pause at each end so boarding is forgiving.
-      const t = ((elapsed + m.phase) % m.period) / m.period
-      const tri = t < 0.5 ? t * 2 : 2 - t * 2
-      const k = THREE.MathUtils.smootherstep(THREE.MathUtils.clamp((tri - 0.12) / 0.76, 0, 1), 0, 1)
-      const target = new THREE.Vector3().lerpVectors(m.from, m.to, k)
-      const cur = m.body.translation()
-      m.delta.set(target.x - cur.x, target.y - cur.y, target.z - cur.z)
-      m.body.setNextKinematicTranslation(target)
-    }
-  }
-
-  private makeSky(): THREE.Mesh {
-    const mat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      fog: false,
-      uniforms: {
-        top: { value: PALETTE.skyTop },
-        horizon: { value: PALETTE.horizon },
-        sunDir: { value: new THREE.Vector3(18, 34, 12).normalize() },
-      },
-      vertexShader: /* glsl */ `
-        varying vec3 vDir;
-        void main() {
-          vDir = normalize(position);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }`,
-      fragmentShader: /* glsl */ `
-        uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDir;
-        varying vec3 vDir;
-        void main() {
-          float h = clamp(vDir.y, -1.0, 1.0);
-          vec3 col = mix(horizon, top, pow(max(h, 0.0), 0.55));
-          col = mix(col, horizon * 0.92, smoothstep(0.0, -0.4, h));
-          float s = max(dot(normalize(vDir), sunDir), 0.0);
-          col += vec3(1.0, 0.85, 0.6) * (pow(s, 600.0) * 3.0 + pow(s, 12.0) * 0.25);
-          gl_FragColor = vec4(col, 1.0);
-          #include <colorspace_fragment>
-        }`,
-    })
-    const sky = new THREE.Mesh(new THREE.SphereGeometry(400, 32, 16), mat)
-    sky.renderOrder = -1
-    return sky
-  }
-
-  private addIsland(isl: Island, index: number, random: () => number): void {
-    const group = new THREE.Group()
-    group.position.set(isl.x, isl.top, isl.z)
-
-    const topGeo = new THREE.CylinderGeometry(isl.r, isl.r * 0.94, 0.8, 22, 1)
-    const top = new THREE.Mesh(topGeo, flat(PALETTE.grass))
-    top.position.y = -0.4
-    top.receiveShadow = true
-    top.castShadow = true
-    group.add(top)
-
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(isl.r * 0.94, isl.r * 0.86, 0.6, 22, 1), flat(PALETTE.grassDark))
-    rim.position.y = -1.1
-    group.add(rim)
-
-    const under = new THREE.ConeGeometry(isl.r * 0.88, isl.r * 1.7 + 1.5, 14, 4)
-    jitter(under, random, 0.28 * isl.r * 0.35)
-    const rock = new THREE.Mesh(under, flat(PALETTE.rock))
-    rock.rotation.x = Math.PI
-    rock.position.y = -1.4 - (isl.r * 1.7 + 1.5) / 2
-    rock.castShadow = true
-    group.add(rock)
-    this.scene.add(group)
-
-    this.physics.addStaticCylinder(new THREE.Vector3(isl.x, isl.top - 0.4, isl.z), isl.r, 0.8)
-
-    // Core spots: spread around the island, away from the centre where the player lands.
-    for (let c = 0; c < isl.cores; c += 1) {
-      const angle = (c / isl.cores) * Math.PI * 2 + index * 1.3
-      const dist = isl.cores === 1 ? 0 : isl.r * 0.55
-      this.coreSpots.push(new THREE.Vector3(isl.x + Math.cos(angle) * dist, isl.top + 1.1, isl.z + Math.sin(angle) * dist))
-    }
-
-    if (isl.decor) {
-      const trees = Math.round(isl.r * 0.6)
-      for (let t = 0; t < trees; t += 1) {
-        const angle = random() * Math.PI * 2
-        const dist = isl.r * (0.68 + random() * 0.2)
-        this.addTree(isl.x + Math.cos(angle) * dist, isl.top, isl.z + Math.sin(angle) * dist, 0.6 + random() * 0.4, random)
+  private buildTerrain(): void {
+    const rows = Math.max(120, Math.ceil(this.path.length / 3.4))
+    const profile: Array<[number, number]> = [
+      [-78, 72], [-56, 30], [-43, 8], [-32, -10], [-21, -21], [-10, -25], [0, -26],
+      [10, -25], [21, -21], [32, -10], [43, 8], [56, 30], [78, 72],
+    ]
+    const cols = profile.length
+    const positions = new Float32Array(rows * cols * 3)
+    const point = new THREE.Vector3()
+    const right = new THREE.Vector3()
+    for (let i = 0; i < rows; i += 1) {
+      const s = (i / (rows - 1)) * this.path.length
+      this.path.pointAt(s, point)
+      this.path.rightAt(s, right)
+      const widen = 1 + 3.6 * smoothstep(this.layout.basinS - 80, this.layout.finaleS + 80, s)
+      for (let j = 0; j < cols; j += 1) {
+        const [px, py] = profile[j]
+        const noise = Math.sin(s * 0.11 + j * 2.3) * 1.25 + Math.sin(s * 0.037 + j * 5.1) * 0.75
+        const x = px * widen + (j === 0 || j === cols - 1 ? 0 : noise)
+        const y = py * (py < 0 ? widen * 1.05 : widen) + (j === 0 || j === cols - 1 ? 0 : noise * 0.6)
+        const o = (i * cols + j) * 3
+        positions[o] = point.x + right.x * x
+        positions[o + 1] = point.y + y
+        positions[o + 2] = point.z + right.z * x
       }
     }
-    for (let k = 0; k < 3; k += 1) {
-      const angle = random() * Math.PI * 2
-      const dist = isl.r * (0.8 + random() * 0.12)
-      const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.22 + random() * 0.18, 0), glow(PALETTE.crystal, 2.4))
-      crystal.scale.y = 2.2
-      crystal.position.set(isl.x + Math.cos(angle) * dist, isl.top + 0.3, isl.z + Math.sin(angle) * dist)
-      crystal.rotation.set(random() * 0.4, random() * 3, random() * 0.4)
-      this.scene.add(crystal)
+    const indices: number[] = []
+    for (let i = 0; i < rows - 1; i += 1) {
+      for (let j = 0; j < cols - 1; j += 1) {
+        const a = i * cols + j
+        const b = a + 1
+        const c = a + cols
+        const d = c + 1
+        indices.push(a, c, b, b, c, d)
+      }
     }
-  }
-
-  private addTree(x: number, y: number, z: number, scale: number, random: () => number): void {
-    const tree = new THREE.Group()
-    tree.position.set(x, y, z)
-    tree.scale.setScalar(scale)
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 1.1, 6), flat(PALETTE.trunk))
-    trunk.position.y = 0.55
-    trunk.castShadow = true
-    tree.add(trunk)
-    const leafColor = PALETTE.leaf[Math.floor(random() * PALETTE.leaf.length)]
-    for (let i = 0; i < 2; i += 1) {
-      const leaves = new THREE.Mesh(new THREE.IcosahedronGeometry(0.75 - i * 0.2, 0), flat(leafColor))
-      leaves.position.set((random() - 0.5) * 0.2, 1.35 + i * 0.6, (random() - 0.5) * 0.2)
-      leaves.rotation.set(random(), random(), random())
-      leaves.castShadow = true
-      tree.add(leaves)
-    }
-    this.scene.add(tree)
-    this.physics.addStaticCylinder(new THREE.Vector3(x, y + 1.2 * scale, z), 0.28 * scale, 2.4 * scale)
-  }
-
-  private addStones(a: Island, b: Island, random: () => number): void {
-    const stones = planStones(a, b)
-    stones.forEach((s, i) => {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(STONE, 0.55, STONE), flat(PALETTE.stone))
-      const rot = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), random() * Math.PI)
-      mesh.position.set(s.x, s.top - 0.275, s.z)
-      mesh.quaternion.copy(rot)
-      mesh.castShadow = true
-      mesh.receiveShadow = true
-      const underside = new THREE.Mesh(new THREE.ConeGeometry(STONE * 0.62, 1.4, 5), flat(PALETTE.rockDark))
-      underside.rotation.x = Math.PI
-      underside.position.y = -0.95
-      mesh.add(underside)
-      this.scene.add(mesh)
-      this.physics.addStaticBox(mesh.position, new THREE.Vector3(STONE, 0.55, STONE), rot)
-      // Every other stone carries a core to pull the player along the route.
-      if (i % 2 === 1) this.coreSpots.push(new THREE.Vector3(s.x, s.top + 1.1, s.z))
-    })
-  }
-
-  private addMover(a: Island, b: Island, seed: number): void {
-    const dir = new THREE.Vector3(b.x - a.x, 0, b.z - a.z).normalize()
-    const half = new THREE.Vector3(1.3, 0.25, 1.3)
-    const from = new THREE.Vector3(a.x, a.top - half.y, a.z).addScaledVector(dir, a.r + half.x + 0.25)
-    const to = new THREE.Vector3(b.x, b.top - half.y, b.z).addScaledVector(dir, -(b.r + half.x + 0.25))
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(half.x * 2, half.y * 2, half.z * 2), flat(new THREE.Color('#f2b84b')))
-    mesh.castShadow = true
-    mesh.receiveShadow = true
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(half.x * 2 + 0.02, 0.1, 0.35), glow(new THREE.Color('#ffefb0'), 3))
-    stripe.position.y = half.y - 0.02
-    mesh.add(stripe)
-    mesh.position.copy(from)
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+    geometry.setIndex(indices)
+    geometry.computeVertexNormals()
+    const mesh = new THREE.Mesh(geometry, createTerrainMaterial(this.pulses.uniforms))
+    mesh.frustumCulled = false
     this.scene.add(mesh)
-    const body = this.physics.addKinematic(mesh, RAPIER.ColliderDesc.cuboid(half.x, half.y, half.z).setFriction(1))
-    const period = Math.max(6, from.distanceTo(to) * 0.9)
-    this.movers.push({ mesh, body, from, to, period, phase: (seed % 5) * 0.7, delta: new THREE.Vector3(), half })
   }
 
-  private addClouds(random: () => number): void {
-    // Unlit with baked top-to-bottom shading: soft and bright without tripping the bloom threshold.
-    const mat = new THREE.MeshBasicMaterial({ vertexColors: true })
-    for (let i = 0; i < 26; i += 1) {
-      const cloud = new THREE.Group()
-      const puffs = 3 + Math.floor(random() * 4)
-      for (let p = 0; p < puffs; p += 1) {
-        const puff = new THREE.Mesh(shadeCloud(new THREE.IcosahedronGeometry(1.4 + random() * 1.6, 1)), mat)
-        puff.position.set(p * 1.6 - puffs * 0.8, random() * 0.8, (random() - 0.5) * 1.6)
-        puff.scale.y = 0.62
-        cloud.add(puff)
+  private buildSnow(): THREE.Points {
+    const count = 2600
+    const positions = new Float32Array(count * 3)
+    const seeds = new Float32Array(count)
+    const sizes = new Float32Array(count)
+    for (let i = 0; i < count; i += 1) {
+      positions[i * 3] = (Math.random() - 0.5) * 150
+      positions[i * 3 + 1] = (Math.random() - 0.5) * 90
+      positions[i * 3 + 2] = (Math.random() - 0.5) * 170
+      seeds[i] = Math.random()
+      sizes[i] = 0.6 + Math.random() * 1.8
+    }
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+    geometry.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1))
+    geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1))
+    const points = new THREE.Points(geometry, createSnowMaterial(this.pulses.uniforms))
+    points.frustumCulled = false
+    this.scene.add(points)
+    return points
+  }
+
+  private buildSkeleton(): void {
+    const bone = new THREE.Color(0xcdeee7)
+    const material = createRimMaterial(this.pulses.uniforms, bone, 0.55)
+    const ribs: THREE.BufferGeometry[] = []
+    const ribStations = [245, 268, 291, 314, 337]
+    const arch: Array<[number, number]> = [
+      [-25, -9], [-19, -2], [-11, 7], [-4, 11], [0, 11.5], [4, 11], [11, 7], [19, -2], [25, -9],
+    ]
+    for (const station of ribStations) {
+      const s = (station / CONFIG.route.designLength) * this.path.length
+      const point = this.path.pointAt(s)
+      const right = this.path.rightAt(s)
+      const curve = new THREE.CatmullRomCurve3(
+        arch.map(([x, y]) => new THREE.Vector3(point.x + right.x * x, point.y + y, point.z + right.z * x)),
+      )
+      ribs.push(new THREE.TubeGeometry(curve, 40, 0.42, 6, false))
+    }
+    const spinePoints: THREE.Vector3[] = []
+    for (let i = 0; i <= 16; i += 1) {
+      const s = this.layout.skeleton.start + ((this.layout.skeleton.end - this.layout.skeleton.start) * i) / 16
+      const p = this.path.pointAt(s)
+      spinePoints.push(new THREE.Vector3(p.x, p.y + 11.5, p.z))
+    }
+    ribs.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(spinePoints), 60, 0.5, 6, false))
+    const merged = mergeGeometries(ribs, false)
+    if (merged) {
+      const mesh = new THREE.Mesh(merged, material)
+      mesh.frustumCulled = false
+      this.scene.add(mesh)
+    }
+
+    const skullS = this.layout.skeleton.end + 18
+    const skullPoint = this.path.pointAt(skullS)
+    const tangent = this.path.tangentAt(skullS)
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(4.2, 18, 12), material)
+    skull.position.copy(skullPoint).add(new THREE.Vector3(0, 8.5, 0))
+    skull.scale.set(1.9, 0.9, 1.05)
+    skull.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), tangent)
+    this.scene.add(skull)
+    const jaw = new THREE.Mesh(new THREE.BoxGeometry(9, 0.8, 2.4), material)
+    jaw.position.copy(skull.position).add(new THREE.Vector3(0, -3.4, 0))
+    jaw.quaternion.copy(skull.quaternion)
+    this.scene.add(jaw)
+  }
+
+  private buildRocks(): void {
+    const material = createRimMaterial(this.pulses.uniforms, new THREE.Color(0x335e5e), 0.45)
+    const rocks: THREE.BufferGeometry[] = []
+    for (let i = 0; i < 46; i += 1) {
+      const s = (0.04 + ((i * 0.618) % 0.9)) * this.path.length
+      const point = this.path.pointAt(s)
+      const right = this.path.rightAt(s)
+      const side = i % 2 === 0 ? -1 : 1
+      const lateral = side * (24 + ((i * 17) % 18))
+      const y = -18 + ((i * 29) % 24)
+      const geometry = new THREE.IcosahedronGeometry(2 + ((i * 13) % 5), 1)
+      const matrix = new THREE.Matrix4()
+        .makeRotationFromEuler(new THREE.Euler(i * 0.7, i * 1.3, i * 0.4))
+        .scale(new THREE.Vector3(1.6, 0.8 + (i % 3) * 0.5, 1.2))
+        .setPosition(point.x + right.x * lateral, point.y + y, point.z + right.z * lateral)
+      geometry.applyMatrix4(matrix)
+      rocks.push(geometry)
+    }
+    const merged = mergeGeometries(rocks, false)
+    if (merged) {
+      const mesh = new THREE.Mesh(merged, material)
+      mesh.frustumCulled = false
+      this.scene.add(mesh)
+    }
+  }
+
+  private buildGates(): void {
+    const geometry = new THREE.TorusGeometry(CONFIG.gates.radius, 0.07, 8, 72)
+    for (const spec of this.layout.gates) {
+      const position = this.path.pointAt(spec.s).add(new THREE.Vector3(0, spec.y, 0))
+      const tangent = this.path.tangentAt(spec.s)
+      const material = createGateMaterial(this.pulses.uniforms, new THREE.Color(0x7ef9ff))
+      const mesh = new THREE.Mesh(geometry, material)
+      mesh.position.copy(position)
+      mesh.lookAt(position.clone().add(tangent))
+      this.scene.add(mesh)
+      this.gates.push({ spec, mesh, material, flare: 0, passed: false, position })
+    }
+  }
+
+  private buildJellyfish(): void {
+    for (const spec of this.layout.jelly) {
+      const color = new THREE.Color(PALETTE[spec.index % PALETTE.length])
+      const bellMaterial = createJellyBellMaterial(this.pulses.uniforms, color)
+      const tendrilMaterial = createTendrilMaterial(this.pulses.uniforms, color)
+      const group = new THREE.Group()
+      const bell = new THREE.Mesh(new THREE.SphereGeometry(1.5, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), bellMaterial)
+      bell.scale.y = 0.85
+      group.add(bell)
+
+      const positions: number[] = []
+      const fades: number[] = []
+      const phases: number[] = []
+      for (let line = 0; line < 7; line += 1) {
+        const angle = (line / 7) * Math.PI * 2
+        const phase = line * 1.7
+        let prev = new THREE.Vector3(Math.cos(angle) * 1.28, -0.15, Math.sin(angle) * 1.28)
+        for (let k = 1; k <= 10; k += 1) {
+          const r = 1.28 + Math.sin(k * 0.6 + line) * 0.28 + k * 0.03
+          const a = angle + Math.sin(k * 0.4 + line) * 0.22
+          const next = new THREE.Vector3(Math.cos(a) * r, -0.15 - k * 0.62, Math.sin(a) * r)
+          positions.push(prev.x, prev.y, prev.z, next.x, next.y, next.z)
+          const f0 = 1 - (k - 1) / 10
+          const f1 = 1 - k / 10
+          fades.push(f0, f1)
+          phases.push(phase, phase)
+          prev = next
+        }
       }
-      const low = random() < 0.6
-      cloud.position.set((random() - 0.5) * 240, low ? -14 - random() * 12 : 18 + random() * 16, (random() - 0.5) * 200)
-      cloud.scale.setScalar(low ? 2.4 + random() * 2 : 1.2 + random())
-      cloud.userData.speed = 0.6 + random() * 0.8
-      this.clouds.push(cloud)
-      this.scene.add(cloud)
+      const tendrilGeometry = new THREE.BufferGeometry()
+      tendrilGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+      tendrilGeometry.setAttribute('aFade', new THREE.Float32BufferAttribute(fades, 1))
+      tendrilGeometry.setAttribute('aPhase', new THREE.Float32BufferAttribute(phases, 1))
+      group.add(new THREE.LineSegments(tendrilGeometry, tendrilMaterial))
+
+      const point = this.path.pointAt(spec.s)
+      const right = this.path.rightAt(spec.s)
+      group.position.set(point.x + right.x * spec.lateral, point.y + spec.y, point.z + right.z * spec.lateral)
+      group.rotation.y = (spec.index * 1.37) % (Math.PI * 2)
+      this.scene.add(group)
+      this.jelly.push({
+        spec,
+        group,
+        bell: bellMaterial,
+        tendrils: tendrilMaterial,
+        glow: 0.02,
+        woken: false,
+        phase: spec.index * 1.91,
+        baseY: group.position.y,
+        color,
+        position: group.position.clone(),
+      })
     }
   }
 
-  private addDistantIslands(random: () => number): void {
-    for (let i = 0; i < 9; i += 1) {
-      const angle = (i / 9) * Math.PI * 2 + random() * 0.4
-      const dist = 75 + random() * 35
-      const r = 5 + random() * 7
-      const g = new THREE.Group()
-      const top = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.9, 1.2, 12), flat(PALETTE.grassDark))
-      const under = new THREE.ConeGeometry(r * 0.85, r * 2.2, 9, 2)
-      jitter(under, random, r * 0.12)
-      const rock = new THREE.Mesh(under, flat(PALETTE.rockDark))
-      rock.rotation.x = Math.PI
-      rock.position.y = -r * 1.1 - 0.6
-      g.add(top, rock)
-      g.position.set(Math.cos(angle) * dist, -6 + random() * 22, Math.sin(angle) * dist)
-      this.scene.add(g)
+  private buildKelp(): { material: THREE.ShaderMaterial; text: THREE.Sprite } {
+    const material = createKelpMaterial(this.pulses.uniforms)
+    const count = 110
+    const geometry = new THREE.PlaneGeometry(0.8, 38, 1, 12)
+    const mesh = new THREE.InstancedMesh(geometry, material, count)
+    const sides = new Float32Array(count)
+    const phases = new Float32Array(count)
+    const dummy = new THREE.Object3D()
+    const center = this.path.pointAt(this.layout.kelpS)
+    const right = this.path.rightAt(this.layout.kelpS)
+    const tangent = this.path.tangentAt(this.layout.kelpS)
+    for (let i = 0; i < count; i += 1) {
+      const lateral = -40 + (i / (count - 1)) * 80 + (Math.random() - 0.5) * 1.6
+      const along = (Math.random() - 0.5) * 9
+      dummy.position.set(
+        center.x + right.x * lateral + tangent.x * along,
+        center.y - 8 + (Math.random() - 0.5) * 2,
+        center.z + right.z * lateral + tangent.z * along,
+      )
+      dummy.lookAt(dummy.position.clone().add(tangent))
+      dummy.rotateY((Math.random() - 0.5) * 0.8)
+      dummy.updateMatrix()
+      mesh.setMatrixAt(i, dummy.matrix)
+      sides[i] = lateral >= 0 ? 1 : -1
+      phases[i] = Math.random() * Math.PI * 2
+    }
+    geometry.setAttribute('aSide', new THREE.InstancedBufferAttribute(sides, 1))
+    geometry.setAttribute('aPhase', new THREE.InstancedBufferAttribute(phases, 1))
+    mesh.instanceMatrix.needsUpdate = true
+    mesh.frustumCulled = false
+    this.scene.add(mesh)
+
+    const canvas = document.createElement('canvas')
+    canvas.width = 1024
+    canvas.height = 256
+    const ctx = canvas.getContext('2d')!
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+    ctx.font = '600 58px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.shadowColor = 'rgba(126, 249, 255, 0.95)'
+    ctx.shadowBlur = 18
+    ctx.fillStyle = '#d8fbf6'
+    ctx.fillText("say it loud: I'm on my way.", 512, 128)
+    const texture = new THREE.CanvasTexture(canvas)
+    texture.colorSpace = THREE.SRGBColorSpace
+    const text = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false, opacity: 0.55 }))
+    text.position.copy(center).add(new THREE.Vector3(0, 22, 0))
+    text.scale.set(30, 7.5, 1)
+    this.scene.add(text)
+    return { material, text }
+  }
+
+  private buildWhales(): void {
+    for (let i = 0; i < CONFIG.finale.whales; i += 1) {
+      const length = 15 + i * 2.3
+      const girth = 2.0 + i * 0.14
+      const material = createRimMaterial(this.pulses.uniforms, new THREE.Color(0x5d7f88), 0)
+      const eyeMaterial = new THREE.MeshBasicMaterial({ color: 0xffc46b, transparent: true, opacity: 0 })
+      const group = new THREE.Group()
+
+      const body = new THREE.Mesh(new THREE.CapsuleGeometry(girth, length * 0.55, 6, 16), material)
+      body.rotation.z = Math.PI / 2
+      body.scale.set(1.18, 0.82, 0.78)
+      group.add(body)
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(girth * 1.06, 18, 12), material)
+      head.position.x = length * 0.42
+      head.scale.set(1.35, 0.9, 0.88)
+      group.add(head)
+
+      const jaw = new THREE.Mesh(new THREE.BoxGeometry(length * 0.3, girth * 0.2, girth * 1.2), material)
+      jaw.position.set(length * 0.47, -girth * 0.45, 0)
+      group.add(jaw)
+
+      for (const side of [-1, 1]) {
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.28, 1.5), material)
+        fin.position.set(length * 0.05, -0.9, side * girth * 0.9)
+        fin.rotation.z = side * 0.25
+        group.add(fin)
+        const fluke = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.22, 4.4), material)
+        fluke.position.set(-length * 0.5, 0, side * 2.1)
+        fluke.rotation.x = side * 0.18
+        group.add(fluke)
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), eyeMaterial)
+        eye.position.set(length * 0.38, girth * 0.28, side * girth * 0.55)
+        group.add(eye)
+      }
+
+      const dorsal = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.7, 0.28), material)
+      dorsal.position.set(-length * 0.02, girth * 0.82, 0)
+      dorsal.rotation.z = -0.25
+      group.add(dorsal)
+
+      group.visible = false
+      this.scene.add(group)
+      this.whales.push({
+        group,
+        material,
+        eyeMaterial,
+        angle: (i / CONFIG.finale.whales) * Math.PI * 2,
+        radius: 30 + i * 6,
+        speed: 0.06 + i * 0.011,
+        y: -5 + i * 2.6,
+        phase: i * 1.7,
+        glow: 0,
+        phrase: i,
+      })
     }
   }
-}
 
-const materialCache = new Map<string, THREE.Material>()
-function flat(color: THREE.Color): THREE.MeshStandardMaterial {
-  const key = `flat:${color.getHexString()}`
-  let m = materialCache.get(key) as THREE.MeshStandardMaterial | undefined
-  if (!m) {
-    m = new THREE.MeshStandardMaterial({ color, flatShading: true, roughness: 0.92, metalness: 0 })
-    materialCache.set(key, m)
-  }
-  return m
-}
+  update(time: number, dt: number, cameraPos: THREE.Vector3): void {
+    this.pulses.uniforms.uPulseSpeed.value = CONFIG.voice.pulseSpeed
+    this.pulses.update(time)
+    const snowMaterial = this.snow.material as THREE.ShaderMaterial
+    ;(snowMaterial.uniforms.uCamPos.value as THREE.Vector3).copy(cameraPos)
 
-export function glow(color: THREE.Color, intensity: number): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: intensity, flatShading: true, roughness: 0.3 })
-}
-
-function shadeCloud(geo: THREE.BufferGeometry): THREE.BufferGeometry {
-  const pos = geo.attributes.position
-  geo.computeBoundingBox()
-  const { min, max } = geo.boundingBox!
-  const colors = new Float32Array(pos.count * 3)
-  const top = new THREE.Color('#ffffff')
-  const bottom = new THREE.Color('#c9cfe6')
-  const c = new THREE.Color()
-  for (let i = 0; i < pos.count; i += 1) {
-    c.lerpColors(bottom, top, (pos.getY(i) - min.y) / (max.y - min.y))
-    colors.set([c.r, c.g, c.b], i * 3)
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
-  return geo
-}
-
-/** Displace vertices so primitives read as hand-carved rock, keeping shared seams closed. */
-function jitter(geo: THREE.BufferGeometry, random: () => number, amount: number): void {
-  const pos = geo.attributes.position as THREE.BufferAttribute
-  const offsets = new Map<string, THREE.Vector3>()
-  const v = new THREE.Vector3()
-  for (let i = 0; i < pos.count; i += 1) {
-    v.fromBufferAttribute(pos, i)
-    const key = `${v.x.toFixed(3)},${v.y.toFixed(3)},${v.z.toFixed(3)}`
-    let o = offsets.get(key)
-    if (!o) {
-      o = new THREE.Vector3((random() - 0.5) * amount, (random() - 0.5) * amount, (random() - 0.5) * amount)
-      offsets.set(key, o)
+    for (const jelly of this.jelly) {
+      jelly.glow = damp(jelly.glow, jelly.woken ? 1 : 0.02, 2.2, dt)
+      jelly.bell.uniforms.uGlow.value = jelly.glow
+      jelly.tendrils.uniforms.uGlow.value = jelly.glow
+      jelly.group.position.y = jelly.baseY + Math.sin(time * 0.5 + jelly.phase) * 0.8
+      const pulse = 1 + Math.sin(time * 1.15 + jelly.phase) * 0.055
+      jelly.group.scale.set(pulse, 1 / pulse, pulse)
     }
-    pos.setXYZ(i, v.x + o.x, v.y + o.y, v.z + o.z)
+
+    for (const gate of this.gates) {
+      gate.flare = Math.max(0, gate.flare - dt * 1.7)
+      gate.material.uniforms.uFlash.value = gate.flare
+    }
+
+    this.kelpPart = damp(this.kelpPart, this.kelpTarget, 1.4, dt)
+    this.kelpMaterial.uniforms.uPart.value = this.kelpPart
+    this.kelpText.material.opacity = 0.55 * (1 - smoothstep(0.15, 0.9, this.kelpPart))
+
+    for (const whale of this.whales) {
+      whale.glow = damp(whale.glow, this.whaleActive ? 1 : 0, this.whaleActive ? 1.2 : 3, dt)
+      whale.material.uniforms.uGlow.value = whale.glow
+      whale.eyeMaterial.opacity = whale.glow * 0.9
+      if (!whale.group.visible) continue
+      const angle = whale.angle + time * whale.speed
+      const radius = whale.radius
+      const pos = new THREE.Vector3(
+        this.basinCenter.x + Math.cos(angle) * radius,
+        this.basinCenter.y + whale.y + Math.sin(time * 0.3 + whale.phase) * 2.2,
+        this.basinCenter.z + Math.sin(angle) * radius,
+      )
+      whale.group.position.copy(pos)
+      const dir = new THREE.Vector3(-Math.sin(angle), 0, Math.cos(angle)).normalize()
+      whale.group.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir)
+      whale.group.rotateX(Math.sin(time * 0.4 + whale.phase) * 0.06)
+    }
   }
-  geo.computeVertexNormals()
+
+  wakeJelly(index: number): void {
+    const jelly = this.jelly[index]
+    if (jelly && !jelly.woken) jelly.woken = true
+  }
+
+  flareGate(index: number): void {
+    const gate = this.gates[index]
+    if (gate) gate.flare = 1
+  }
+
+  resetRun(): void {
+    for (const gate of this.gates) {
+      gate.passed = false
+      gate.flare = 0
+    }
+    for (const jelly of this.jelly) {
+      jelly.woken = false
+      jelly.glow = 0.02
+    }
+    this.kelpPart = 0
+    this.kelpTarget = 0
+    this.whaleActive = false
+    for (const whale of this.whales) {
+      whale.group.visible = false
+      whale.glow = 0
+    }
+  }
+
+  partKelp(): void {
+    this.kelpTarget = 1
+  }
+
+  setWhalesActive(active: boolean): void {
+    this.whaleActive = active
+    for (const whale of this.whales) whale.group.visible = active
+  }
+
+  whalePosition(index: number): THREE.Vector3 {
+    return this.whales[index].group.position.clone()
+  }
+
+  jellyPosition(index: number): THREE.Vector3 {
+    return this.jelly[index].position.clone()
+  }
+
+  gatePosition(index: number): THREE.Vector3 {
+    return this.gates[index].position.clone()
+  }
+
+  get kelpOpen(): boolean {
+    return this.kelpPart > 0.75
+  }
+
+  get basin(): THREE.Vector3 {
+    return this.basinCenter.clone()
+  }
 }

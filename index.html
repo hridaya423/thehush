@@ -2,16 +2,22 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
-    <meta name="theme-color" content="#1b1838" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="description" content="THE HUSH — a hands-free, voice-controlled deep-sea dive. Your loudness is the light. A held note is how you swim." />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="THE HUSH" />
+    <meta property="og:description" content="A voice-powered dive inspired by loud-voice therapy. No hands. No fail state. Your voice never leaves the device." />
     <title>THE HUSH</title>
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <link rel="preload" href="./fonts/ManusCC0-Bold.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="icon" type="image/png" href="./favicon.png" />
+    <link rel="apple-touch-icon" href="./favicon.png" />
     <link rel="preload" href="./fonts/ManusCC0-Regular.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="./fonts/ManusCC0-Bold.ttf" as="font" type="font/ttf" crossorigin />
   </head>
   <body>
-    <canvas id="game"></canvas>
+    <canvas id="game" aria-label="A procedural deep-sea trench"></canvas>
     <div id="ui"></div>
+    <noscript><div style="position:fixed;inset:0;display:grid;place-items:center;background:#000;color:#f2f1ec;font-family:monospace;padding:10vw">THE HUSH needs JavaScript and WebGL to dive.</div></noscript>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -1,42 +1,84 @@
 import { describe, expect, it } from 'vitest'
-import { defaultSave, insertScore, LEADERBOARD_SIZE, parseSave, SAVE_KEY, SaveStore } from '../src/engine/save'
+import { appendSession, defaultSave, HISTORY_SIZE, parseSave, SaveStore, type SessionRecord } from '../src/engine/save'
 
-describe('save', () => {
-  it('falls back to defaults for missing, corrupt or foreign data', () => {
+const record = (date: string, overrides: Partial<SessionRecord> = {}): SessionRecord => ({
+  date,
+  longestNote: 4,
+  targetTime: 10,
+  targetPct: 50,
+  lowHz: 150,
+  highHz: 300,
+  semitones: 12,
+  voicedTime: 20,
+  jellyfish: 12,
+  ...overrides,
+})
+
+describe('parseSave', () => {
+  it('returns defaults for missing or foreign data', () => {
     expect(parseSave(null)).toEqual(defaultSave())
-    expect(parseSave('{nope')).toEqual(defaultSave())
-    expect(parseSave('[]')).toEqual(defaultSave())
-    expect(parseSave(JSON.stringify({ version: 99, musicVolume: 0.1 }))).toEqual(defaultSave())
+    expect(parseSave('not json')).toEqual(defaultSave())
+    expect(parseSave(JSON.stringify({ version: 1, bedVolume: 0.1 }))).toEqual(defaultSave())
   })
 
-  it('clamps and validates fields', () => {
-    const s = parseSave(JSON.stringify({ version: 1, musicVolume: 5, sfxVolume: -1, locale: 'fr', quality: 'ultra', sensitivity: 9, playerName: '  a very long player name here ' }))
-    expect(s.musicVolume).toBe(1)
-    expect(s.sfxVolume).toBe(0)
-    expect(s.locale).toBe('')
-    expect(s.quality).toBe('high')
-    expect(s.sensitivity).toBe(1)
-    expect(s.playerName).toBe('a very long play')
+  it('sanitizes numbers and keeps valid history only', () => {
+    const parsed = parseSave(
+      JSON.stringify({
+        version: 2,
+        bedVolume: 3,
+        sfxVolume: -2,
+        muted: 'yes',
+        quality: 'ultra',
+        reducedMotion: true,
+        hasDived: true,
+        history: [
+          record('2026-01-01T10:00:00.000Z'),
+          { date: 'nope' },
+          record('2026-01-02T10:00:00.000Z', { jellyfish: 99, targetPct: 1000 }),
+        ],
+      }),
+    )
+    expect(parsed.bedVolume).toBe(1)
+    expect(parsed.sfxVolume).toBe(0)
+    expect(parsed.muted).toBe(false)
+    expect(parsed.quality).toBe('high')
+    expect(parsed.reducedMotion).toBe(true)
+    expect(parsed.history).toHaveLength(2)
+    expect(parsed.history[1].jellyfish).toBe(30)
+    expect(parsed.history[1].targetPct).toBe(100)
+  })
+})
+
+describe('appendSession', () => {
+  it('keeps the most recent fourteen records', () => {
+    let history: SessionRecord[] = []
+    for (let i = 0; i < HISTORY_SIZE + 3; i += 1) history = appendSession(history, record(`2026-01-${String(i + 1).padStart(2, '0')}T00:00:00.000Z`))
+    expect(history).toHaveLength(HISTORY_SIZE)
+    expect(history[history.length - 1].date).toContain('17')
+  })
+})
+
+describe('SaveStore', () => {
+  it('persists settings and history, and mutates the settings object in place', () => {
+    let stored: string | null = null
+    const storage = { getItem: () => stored, setItem: (_key: string, value: string) => { stored = value } }
+    const store = new SaveStore(storage)
+    const reference = store.data
+    store.update({ bedVolume: 0.2, quality: 'low' })
+    expect(reference.bedVolume).toBe(0.2)
+    expect(reference.quality).toBe('low')
+    store.addSession(record('2026-02-01T00:00:00.000Z'))
+    expect(store.data.hasDived).toBe(true)
+    expect(store.data.history).toHaveLength(1)
+    const reloaded = new SaveStore(storage)
+    expect(reloaded.data.bedVolume).toBe(0.2)
+    expect(reloaded.data.quality).toBe('low')
+    expect(reloaded.data.history[0].jellyfish).toBe(12)
   })
 
-  it('keeps a bounded, ordered leaderboard', () => {
-    let board = [] as ReturnType<typeof defaultSave>['leaderboard']
-    for (let i = 0; i < LEADERBOARD_SIZE + 3; i += 1) board = insertScore(board, { name: `p${i}`, score: i * 10, seconds: 60, at: i }).board
-    expect(board).toHaveLength(LEADERBOARD_SIZE)
-    expect(board[0].score).toBe((LEADERBOARD_SIZE + 2) * 10)
-    const tie = insertScore(board, { name: 'fast', score: board[0].score, seconds: 30, at: 999 })
-    expect(tie.rank).toBe(0)
-    expect(insertScore(board, { name: 'low', score: 0, seconds: 1, at: 1 }).rank).toBe(-1)
-  })
-
-  it('persists through storage and survives storage errors', () => {
-    const mem = new Map<string, string>()
-    const storage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) }
-    new SaveStore(storage).update({ musicVolume: 0.3, locale: 'zh-CN' })
-    expect(JSON.parse(mem.get(SAVE_KEY)!).musicVolume).toBe(0.3)
-    expect(new SaveStore(storage).data.locale).toBe('zh-CN')
-    const broken = { getItem: () => { throw new Error('denied') }, setItem: () => { throw new Error('quota') } }
-    const store = new SaveStore(broken)
+  it('survives a storage that throws', () => {
+    const storage = { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('blocked') } }
+    const store = new SaveStore(storage)
     expect(() => store.update({ muted: true })).not.toThrow()
     expect(store.data.muted).toBe(true)
   })

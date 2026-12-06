@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "title": "THE HUSH",
+  "description": "A hands-free, voice-controlled deep-sea dive. Your loudness becomes the light; a held note is how you swim. Inspired by loud-voice therapy for Parkinson's, with no fail state and audio that never leaves your device.",
+  "defaultCaptions": {
+    "x": "Your voice is the only controller. THE HUSH is a hands-free deep-sea dive inspired by loud-voice therapy: loudness lights the trench, a held note swims, pitch steers. No fail state. Audio never leaves your device. Dive:",
+    "facebook": "THE HUSH is a voice-controlled deep-sea dive inspired by loud-voice therapy for Parkinson's. Your loudness becomes the light. A held note is how you swim. A pitch glide is how you steer. No hands, no fail state, and your voice never leaves your device. Take a breath and dive:",
+    "reddit": "I made THE HUSH, a free browser game where your voice is the only controller: loudness lights a procedural deep-sea trench, a held note moves you forward, pitch steers you through gate fields. It's a practice companion inspired by loud-voice therapy for Parkinson's, with a Hush moment, jellyfish checkpoints, a kelp field that asks you to say something out loud, and a seven-session practice log. No fail state, keyboard fallback, all audio processed on-device. I'd love feedback on the voice mapping and the calm-to-loud range:",
+    "discord": "THE HUSH — a hands-free deep-sea dive. Your loudness is the light; a held note is how you swim. Inspired by loud-voice therapy, built for calm practice rather than score-chasing. No fail state, keyboard fallback, microphone audio never leaves your device. Take a breath and dive:"
+  },
+  "assets": {
+    "og": "assets/share/og.png",
+    "favicon": "assets/share/favicon.png"
+  }
+}

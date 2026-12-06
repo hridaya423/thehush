@@ -1,95 +1,134 @@
-# game-3d starter (three.js + Rapier)
+# THE HUSH
 
-A complete, small 3D game — **Sky Cores**: run, jump and dash across floating islands to collect
-every energy core before the clock runs out, avoiding patrol drones. It exists to be *changed*:
-the engine layer is fixed scaffolding, the game layer is the part you rewrite.
+A hands-free, voice-controlled deep-sea dive. Your loudness is the light. A held note is how you
+swim. A pitch glide is how you steer. At the end, the pod sings back in your own voice.
+
+Built with Three.js, TypeScript and Vite. Every model, light and sound is procedural — there are no
+image, model or audio assets to download. English only. No hand controls are required.
+
+## The loop
+
+1. **Sing.** Loudness draws the trench in sonar contours and sets your speed. Pitch bends your
+   height through gates shaped like sheet music.
+2. **Keep singing.** Silence closes the Hush. Any voiced sound pushes it back out. If it closes, the
+   dive restarts at the last woken jellyfish — no death, no score penalty.
+3. **Wake the dark.** Thirty jellyfish wake permanently when a strong pulse reaches them. They are
+   your checkpoints.
+4. **Part the kelp.** Four separate strong bursts inside five seconds open the wall that says
+   *"say it loud: I'm on my way."*
+5. **The pod answers.** Five whales circle the basin, singing your six longest phrases back at
+   0.5, 0.63, 0.75 and 1.0× speed so they stack into a chord.
+6. **Read your numbers.** Longest note, time at target, pitch range, voiced time and jellyfish
+   woken, with the last seven sessions as small bars.
+
+A dive is designed to last about five minutes.
+
+## Run it
 
 ```bash
 pnpm install
-pnpm dev      # http://localhost:5173
-pnpm build    # typecheck + production build + JS/font budgets + total-size report
-pnpm test     # unit tests (rules, save, i18n, level)
-pnpm smoke    # after build: headless browser playthrough + screenshots in shots/
+pnpm dev        # http://localhost:3000
+pnpm build      # typecheck + production build + size budget
+pnpm test       # pure rules, save, tuning, loop and input tests
+pnpm smoke      # built game through title → results in headless Chromium
 ```
 
-## Layout
-
-| Path | Role | Change it? |
-| --- | --- | --- |
-| `src/engine/loop.ts` | Fixed 60 Hz simulation + interpolated rendering | Rarely |
-| `src/engine/input.ts` | Keyboard/mouse, gamepad, touch → one action state | Add actions here |
-| `src/engine/physics.ts` | Rapier world, collider helpers, render interpolation | Rarely |
-| `src/engine/renderer.ts` | WebGL renderer, quality presets, bloom | Rarely |
-| `src/engine/audio.ts` | Music/SFX buses, synthesized SFX, `load()` for files | Add sounds |
-| `src/engine/save.ts` | Versioned localStorage save + leaderboard | Add fields + parsing |
-| `src/engine/i18n.ts` | en / zh-CN, browser detection, saved choice wins | Rarely |
-| `src/engine/assets.ts` | Cached GLTF/texture loading with progress | Use it for models |
-| `src/game/config.ts` | Source defaults and active gameplay configuration | Yes |
-| `src/game/tuning.ts` | Tweak catalog, atomic validation and activation boundaries | Yes |
-| `src/game/rules.ts` | Pure score/lives/clock/win rules (unit tested) | Yes |
-| `src/game/world.ts` | Level layout, sky, lights, islands, stones, lifts | Yes |
-| `src/game/player.ts` | Character controller + game feel + procedural model | Yes |
-| `src/game/*.ts` | Camera, cores, drones, particles, scene orchestration | Yes |
-| `src/ui/`, `src/styles/main.css` | HTML/CSS title, HUD, pause, settings, results | Yes |
-| `src/i18n/*.json` | All player-facing text (both files, same keys) | Yes |
-
-## Rules for changes
-
-- **Simulation in `step()`, visuals in `render()`/`animate()`.** Gameplay state only changes in
-  fixed steps; read presses there with `input.consume(action)`, never `pressed()`.
-- **Rules stay pure.** Scoring, win/lose and progression go in `rules.ts` with tests; scene code
-  reports events and reads state.
-- **Every visible string is an i18n key** in both `en.json` and `zh-CN.json` (a test enforces
-  matching keys and placeholders). English and Chinese use the bundled Manus CC0 fonts in `public/fonts/`;
-  if you add new Chinese text, check it renders (missing glyphs fall back to system fonts).
-- **UI is HTML/CSS**, not canvas. Keep the game look: display font, outlined text, hard offset
-  shadows, skewed buttons, notched panels. Menus must stay keyboard/gamepad navigable
-  (`data-nav` on focusable controls).
-- **Colliders come from the helpers** in `physics.ts` with the same sizes as the meshes.
-- Keep `npm run build` within the JS/font budgets (`scripts/check-size.mjs`) and `npm run smoke` green.
-  Total game asset size is reported without a hard limit.
+`pnpm smoke` needs Playwright's Chromium (`pnpm exec playwright install chromium`) and writes
+screenshots to `shots/`.
 
 ## Controls
 
-Keyboard/mouse: WASD move, mouse look (click to capture), Space jump (hold = higher), Shift
-sprint, F or left click dash, Esc pause. Gamepad: left stick, right stick, A jump, X/RB dash,
-LB sprint, Start pause. Touch: left-side stick, right-side drag to look, JUMP / DASH buttons.
+**Voice (default).** Allow the microphone, then follow the ten-second calibration: two seconds of
+quiet, three seconds of a comfortable "ahh", five seconds of listening. No hands after that.
 
-## Credits
+**Keyboard fallback.** *dive with keyboard* on the title. Hold **Space** to sing at target loudness;
+**↑** and **↓** bend the pitch. This is for testing and for a dead microphone. It is not a second
+control scheme for normal play.
 
-Fonts: ManusCC0 (regular, medium, bold) and ManusCC0 Sans CJK SC — CC0 1.0.
-The bundled Chinese font preserves its 6,547-codepoint repertoire; no font download is required.
-See `public/fonts/ManusCC0-LICENSE.txt`.
-Libraries: three.js (MIT), Rapier (Apache-2.0).
+**Pause.** **P** or **Escape**. Escape also closes Settings and Sources. The game pauses itself
+when the tab is hidden.
 
-## Preview Tweak
+## Mapping to the therapy
 
-`src/game/tuning.ts` is this game's parameter manager. The Addon panel reads its
-catalog; `config.ts` owns source defaults and the active configuration used by gameplay.
-When adapting the game, keep only controls with actual gameplay consumers, and preserve
-stable IDs for unchanged parameters. Define ranges, units and the correct activation
-boundary. Register through `scripts/manus-tuning/adapter.js` only under `import.meta.env.DEV`.
-Keep the Vite plugin and `scripts/__manus__/` helpers intact; production builds exclude
-the browser adapter and never inject the bridge.
+| Therapy idea | In the game |
+| --- | --- |
+| Loudness is hard to hear | Loudness is the only light and the only speed |
+| Sustained "ah" | A held note carries you forward |
+| Pitch glides | Pitch is height; the gates spell the glide |
+| Functional phrases | The kelp wall asks for the phrase; the pod sings your recorded voice |
+| Homework is boring | A five-minute dive with a tension loop and a finale |
+| Tremor makes hands unreliable | No hand controls at all; keyboard only as a fallback |
 
-Apply changes preview state only. `LIVE` parameters are read in the next game update;
-`NEXT_ACTION` parameters activate at the relevant jump/dash start; `NEXT_RUN` parameters
-activate in `Game.start`. Model/collider size and gravity are not exposed by this version.
-Do not mutate the source defaults or persist Apply to localStorage. Save with Manus
-checks the snapshot against the current catalog and edits `DEFAULT_CONFIG`, then uses
-the normal Three.js Web build/checkpoint workflow. Keep existing gameplay parameter
-managers when extending an older project; do not create a competing store.
+The pitch: around nine in ten people with Parkinson's develop a quiet voice. Loud-voice therapy
+works, but it is repetitive and it is hard to hear yourself. THE HUSH makes the drill the game.
 
-For server-authoritative multiplayer, expose local cosmetic controls only until gameplay
-parameters have explicit server-side development support. The descriptor's GAMEPLAY flag
-is a classification, not server authorization or ranked-score enforcement.
+## Privacy
 
-The preview plugin reads the ignored `.manus-webdev/preview-identity.json` v1 projection
-written by the Runtime when initializing, attaching or restoring this project. It contains
-only the resource ID and canonical project directory; private Host bindings and starter
-receipts are not template dependencies. Missing identity disables the bridge.
-The manager latches `tuning.unranked` when non-default GAMEPLAY values become active and
-resets it only at the next run using that run's active values. `Game` snapshots this onto
-`RunState.unranked`; local results cannot save such runs. Preserve this guard when changing
-scoring. When adding online leaderboards, skip submissions for unranked runs and enforce
-eligibility in the authoritative server too; client flags are not proof of a fair score.
+- The microphone is read with the Web Audio API and processed on this device.
+- Voice audio is never uploaded, never sent to a server, and never written to disk.
+- The six longest phrases are `AudioBuffer`s in memory only and disappear when the tab closes.
+- Session numbers and settings live in `localStorage` under `thehush.save.v2`.
+- There are no analytics, trackers, external fonts, CDNs or network requests after the page loads.
+
+The first screen says this before the microphone prompt. The results card repeats the medical
+disclaimer.
+
+## Architecture
+
+| Path | Responsibility |
+| --- | --- |
+| `src/game/game.ts` | State machine: calibration, playing, Hush, finale, results; voice→world rules |
+| `src/game/voice.ts` | `getUserMedia` constraints, `AnalyserNode`, autocorrelation pitch, median-5, phrase recorder |
+| `src/game/rules.ts` | Pure calibration mapping, Hush envelope, stats, burst window, level layout |
+| `src/game/world.ts` | Procedural trench, skeleton, gates, jellyfish, kelp, whales, sonar pulses |
+| `src/game/shaders.ts` | Pulse loop, contour terrain, snow, gates, bones, jellyfish, kelp |
+| `src/game/pulses.ts` | Twelve recyclable `Vector4` wavefront slots |
+| `src/game/path.ts` | Arc-length Catmull-Rom dive route |
+| `src/game/config.ts` | All gameplay constants and defaults |
+| `src/game/tuning.ts` | Dev-only live controls for voice, Hush, gates and kelp |
+| `src/engine/audio.ts` | Procedural bed and events, limiter, 12 dB duck, optional Mirelo bed |
+| `src/engine/renderer.ts` | Renderer, quality presets, sanitize pass, exact bloom recipe |
+| `src/engine/save.ts` | Versioned local settings and fourteen-session history |
+| `src/engine/loop.ts` | Fixed 60 Hz simulation with interpolated rendering |
+| `src/engine/input.ts` | Keyboard/gamepad/touch action state (keyboard fallback) |
+| `src/ui/ui.ts`, `src/styles/main.css` | Black high-contrast screens, HUD, settings, sources, results |
+| `docs/BRIEF.md` | The original brief this build follows |
+| `docs/MIRELO.md` | Optional video-to-SFX integration and why the shipped bed is procedural |
+
+Gameplay state changes only in `step()`; rendering reads it. `rules.ts` has no Three.js or DOM
+imports and is unit tested. UI strings are direct English constants in `ui.ts`; there is no runtime
+i18n layer.
+
+## Accessibility and comfort
+
+- Hands-free by design; keyboard fallback available.
+- High contrast, no red, no flashing. Full-screen brightness changes are ramps of 300 ms or longer.
+- No fail state, no jump scares, no score penalty for a missed gate.
+- Soft amber strain guard if you push more than 8 dB above your target for half a second:
+  *"easy. loud, not strained."*
+- Reduce camera motion and low/medium/high graphics in Settings.
+- Pause is always one key away.
+
+## Development notes
+
+- The Vite dev server includes the Manus preview tuning bridge (`scripts/manus-tuning/`). It is
+  DEV-only; production builds exclude it.
+- `window.__game` exposes read-only test handles (`game`, `ui`, `save`, `voice`, `audio`, `renderer`,
+  `input`) for the smoke test.
+- Build budget: JavaScript is 0.16 MB gzipped; fonts are 1.0 MB. There are no binary game assets.
+- Quality presets: low 0.85× / no AA, medium 1× / AA, high 1.35× / AA. Bloom is always on, with
+  the brief's exact `0.9 / 0.6 / 0.1` recipe.
+
+## Credits and honesty
+
+Built with [Three.js](https://threejs.org/) (MIT). Type: ManusCC0 (CC0 1.0). All geometry, light
+and sound are procedural; no AI-generated images or voices are shipped.
+
+Inspired by loud-voice therapy and the structure of LSVT LOUD. **Not affiliated with or endorsed
+by LSVT Global.** Nobody with Parkinson's has tested this build yet. It is a practice companion,
+not a medical device, and not a replacement for a speech and language therapist. If you have
+Parkinson's, talk to your speech and language therapist before using it.
+
+Sources: [Stanford Medicine — speech therapy in Parkinson's](https://med.stanford.edu/parkinsons/treating-PD/speech-therapy),
+[Northwestern Medicine — LSVT LOUD / SPEAK OUT](https://nm.org/conditions-and-care-areas/rehabilitation-services/speech-therapy/Components/specialty-treatments-and-services/LSVT%20LOUD-SPEAK%20OUT),
+[ASHA — value of the SLP in Parkinson's (PDF)](https://www.asha.org/siteassets/ebp/value-of-slp-in-treating-people-with-parkinsons-factsheet.pdf).

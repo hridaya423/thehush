@@ -1,574 +1,538 @@
-import type { Audio } from '../engine/audio'
-import type { I18n } from '../engine/i18n'
-import type { Input } from '../engine/input'
-import { insertScore, type Locale, type Quality, type SaveData, type SaveStore } from '../engine/save'
-import { CONFIG } from '../game/config'
-import type { Compass, Hint } from '../game/game'
-import { formatClock, stars, type RunState } from '../game/rules'
-
-export type Screen = 'boot' | 'title' | 'hud' | 'pause' | 'settings' | 'leaderboard' | 'results'
+import type { SaveData, SessionRecord } from '../engine/save'
+import type { CalibrationView, HudState, ResultsView } from '../game/game'
 
 export type UiActions = {
-  play(): void
-  resume(): void
-  restart(): void
-  quit(): void
-  settings(patch: Partial<SaveData>): void
+  dive: () => void
+  diveKeyboard: () => void
+  resume: () => void
+  restart: () => void
+  title: () => void
+  pause: () => void
+  settings: (patch: Partial<SaveData>) => void
 }
 
-const ICON = {
-  core: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1 21 12 12 23 3 12Z" fill="currentColor"/><path d="M12 1 21 12H3Z" fill="#fff" opacity=".35"/></svg>',
-  cell: '<svg viewBox="0 0 20 30" aria-hidden="true"><rect x="6" y="0" width="8" height="4" rx="1.5" fill="currentColor"/><rect x="1.5" y="4" width="17" height="25" rx="4" fill="none" stroke="currentColor" stroke-width="3"/><rect class="fill" x="5" y="8" width="10" height="17" rx="2" fill="currentColor"/></svg>',
-  star: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3 6.6 7.2.8-5.4 4.9 1.5 7.1L12 17.8 5.7 21.4l1.5-7.1L1.8 9.4 9 8.6Z" fill="currentColor"/></svg>',
-  arrow: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 20 20 12 15 4 20Z" fill="currentColor"/></svg>',
-  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="5" height="16" rx="1.5" fill="currentColor"/><rect x="14" y="4" width="5" height="16" rx="1.5" fill="currentColor"/></svg>',
-}
+type Screen = 'boot' | 'title' | 'calibrating' | 'hud' | 'paused' | 'settings' | 'sources' | 'results'
 
-/** Glyphs for control hints, per input method. */
-const GLYPH = {
-  keyboard: { keys: '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>', jump: '<kbd class="wide">Space</kbd>', dash: '<kbd>F</kbd>', select: '<kbd>Enter</kbd>', back: '<kbd>Esc</kbd>' },
-  gamepad: { keys: '<kbd class="round">L</kbd>', stickR: '<kbd class="round">R</kbd>', jump: '<kbd class="round a">A</kbd>', dash: '<kbd class="round x">X</kbd>', select: '<kbd class="round a">A</kbd>', back: '<kbd class="round b">B</kbd>' },
-}
+const LIGHT_COUNT = 30
 
 /**
- * DOM game UI: title, HUD, pause, settings, results and leaderboard as HTML/CSS layered over the
- * canvas. Every screen is keyboard-, gamepad- and touch-navigable; text comes from i18n keys and
- * re-renders on language change.
+ * DOM overlay: title, calibration, HUD, pause, settings, sources and the results card. Every
+ * screen is black and high-contrast; nothing flashes and no full-screen brightness ramp is
+ * shorter than 300 ms.
  */
 export class Ui {
   screen: Screen = 'boot'
   private readonly root: HTMLElement
-  private readonly stack: Screen[] = []
-  private hudCache = new Map<string, string>()
-  private hintKey: Hint | null = null
-  private navRepeat = 0
-  private lastRun?: RunState
-  private savedRank = -1
-  private stormShown = false
-  private lastMethod = ''
+  private readonly actions: UiActions
+  private readonly save: SaveData
+  private settingsFrom: Screen = 'title'
+  private sourcesFrom: Screen = 'title'
+  private lastCalLine = ''
+  private lastHud: Partial<HudState> = {}
+  private lastPod: string | null = null
+  private lastJelly = -1
 
-  constructor(
-    private readonly i18n: I18n,
-    private readonly save: SaveStore,
-    private readonly audio: Audio,
-    private readonly input: Input,
-    private readonly actions: UiActions,
-  ) {
+  constructor(actions: UiActions, save: SaveData) {
+    this.actions = actions
+    this.save = save
     this.root = document.getElementById('ui')!
     this.root.innerHTML = this.template()
-    this.root.addEventListener('click', e => this.onClick(e))
-    this.root.addEventListener('input', e => this.onInput(e))
-    this.root.addEventListener('focusin', e => {
-      if ((e.target as HTMLElement).matches('.btn, .seg button, .toggle')) this.audio.play('ui')
-    })
-    window.addEventListener('keydown', e => this.onKey(e))
-    i18n.onChange(() => this.translate())
-    this.translate()
-    this.refreshSettings()
+    this.root.addEventListener('click', event => this.onClick(event))
+    this.root.addEventListener('input', event => this.onInput(event))
+    // Capture phase: the game input listens on the window bubble, so this must run first or
+    // Escape would both close Settings and resume the paused dive.
+    window.addEventListener('keydown', event => {
+      if (event.code === 'Escape' && (this.screen === 'settings' || this.screen === 'sources')) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        this.back()
+      }
+    }, true)
+    this.bindSettings()
+    this.show('boot')
   }
 
   // ─── screens ────────────────────────────────────────────────────────────
 
   show(screen: Screen): void {
-    this.stack.length = 0
-    this.setScreen(screen)
-  }
-
-  /** Open an overlay screen (settings, leaderboard) that returns to the current one on Back. */
-  push(screen: Screen): void {
-    this.stack.push(this.screen)
-    this.setScreen(screen)
-  }
-
-  back(): void {
-    const prev = this.stack.pop()
-    if (prev) this.setScreen(prev)
-    else if (this.screen === 'pause') this.actions.resume()
-  }
-
-  private setScreen(screen: Screen): void {
     this.screen = screen
     for (const el of this.root.querySelectorAll<HTMLElement>('[data-screen]')) {
-      const active = el.dataset.screen === screen || (el.dataset.screen === 'hud' && (screen === 'pause' || screen === 'results' || (screen === 'settings' && this.stack.includes('pause'))))
+      const active = el.dataset.screen === screen
       el.classList.toggle('is-active', active)
       el.setAttribute('aria-hidden', String(!active))
     }
-    this.root.dataset.activeScreen = screen
-    if (screen === 'title') this.renderBest()
-    if (screen === 'leaderboard') this.renderLeaderboard()
-    if (screen === 'hud') this.stormShown = false
-    // Focus the first control so keyboard and gamepad players can act immediately.
+    this.root.dataset.screen = screen
     requestAnimationFrame(() => {
-      const first = this.navItems()[0]
-      if (first && this.input.method !== 'touch') first.focus({ preventScroll: true })
-      else (document.activeElement as HTMLElement | null)?.blur?.()
+      const first = this.root.querySelector<HTMLElement>(`[data-screen="${screen}"] [data-focus]`)
+      first?.focus({ preventScroll: true })
     })
   }
 
-  setBootProgress(progress: number): void {
-    const bar = this.q<HTMLElement>('.boot-bar i')
-    bar.style.transform = `scaleX(${Math.max(0.04, Math.min(1, progress))})`
-  }
-
-  // ─── HUD ────────────────────────────────────────────────────────────────
-
-  updateHud(run: RunState, compass: Compass | null): void {
-    this.set('cores', `${run.collected}<small>/${run.total}</small>`)
-    this.set('score', run.score.toLocaleString(this.i18n.locale))
-    this.set('clock', formatClock(run.timeLeft))
-    const low = run.timeLeft <= CONFIG.drones.rageAt
-    this.q('.hud-clock').classList.toggle('is-low', low)
-    if (low && !this.stormShown && run.phase === 'playing') {
-      this.stormShown = true
-      this.banner(this.i18n.t('hud.storm'))
+  showTitle(error?: string): void {
+    const el = this.root.querySelector<HTMLElement>('[data-mic-error]')
+    if (el) {
+      el.textContent = error ?? ''
+      el.hidden = !error
     }
-    const cells = this.q('.hud-cells')
-    if (cells.childElementCount !== CONFIG.run.lives) {
-      cells.innerHTML = `<span class="hud-cell">${ICON.cell}</span>`.repeat(CONFIG.run.lives)
+    this.show('title')
+  }
+
+  showCalibration(): void {
+    this.lastCalLine = ''
+    this.show('calibrating')
+  }
+
+  showHud(): void {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    this.show('hud')
+  }
+
+  showPause(): void {
+    this.show('paused')
+  }
+
+  showSettings(from: Screen): void {
+    this.settingsFrom = from
+    this.refreshSettings()
+    this.show('settings')
+  }
+
+  showSources(): void {
+    this.sourcesFrom = this.screen
+    this.show('sources')
+  }
+
+  showResults(view: ResultsView, history: SessionRecord[]): void {
+    const date = new Date(view.date)
+    this.text('[data-date]', date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ' · ' + date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))
+    const metrics: Array<[string, string, string, number, number, string]> = [
+      ['longest', view.longestNote.toFixed(1), 's', view.longestNote, 30, 'longest held note'],
+      ['target', view.targetTime.toFixed(1), 's', view.targetTime, 30, 'time at or above target'],
+      ['pitch', view.highHz > 0 ? `${Math.round(view.lowHz)}–${Math.round(view.highHz)}` : '—', 'Hz', view.semitones, 24, 'pitch range'],
+      ['voiced', view.voicedTime.toFixed(1), 's', view.voicedTime, 60, 'total voiced time'],
+      ['jelly', `${view.jellyfish}`, `/ ${LIGHT_COUNT}`, view.jellyfish, LIGHT_COUNT, 'jellyfish woken'],
+    ]
+    for (const [key, value, unit, raw, max, label] of metrics) {
+      const metric = this.root.querySelector<HTMLElement>(`[data-metric="${key}"]`)
+      if (metric) metric.innerHTML = `${value}<small>${unit}</small>`
+      const bars = this.root.querySelector<HTMLElement>(`[data-bars="${key}"]`)
+      if (bars) bars.innerHTML = this.bars(history, key, raw, max, label)
     }
-    for (const [i, cell] of this.qa('.hud-cell').entries()) cell.classList.toggle('is-empty', i >= run.lives)
-
-    const combo = this.q('.hud-combo')
-    combo.classList.toggle('is-active', run.combo > 1)
-    if (run.combo > 1) {
-      if (this.set('combo', `×${run.combo}`)) {
-        combo.classList.remove('pop')
-        void combo.offsetWidth
-        combo.classList.add('pop')
-      }
-      this.q<HTMLElement>('.hud-combo-bar i').style.transform = `scaleX(${run.comboTimer / CONFIG.score.comboWindow})`
-    }
-
-    const compassEl = this.q<HTMLElement>('.hud-compass')
-    compassEl.classList.toggle('is-hidden', !compass)
-    if (compass) {
-      this.q<HTMLElement>('.hud-compass-arrow').style.transform = `rotate(${-compass.angle}rad)`
-      this.set('distance', this.i18n.t('hud.nearest', { m: Math.round(compass.distance) }))
-      compassEl.dataset.rise = compass.rise > 2 ? 'up' : compass.rise < -2 ? 'down' : ''
-    }
-  }
-
-  popup(text: string, at: { x: number; y: number }, kind: 'score' | 'hurt'): void {
-    const el = document.createElement('div')
-    el.className = `popup popup-${kind}`
-    el.textContent = text
-    el.style.left = `${at.x}px`
-    el.style.top = `${at.y}px`
-    this.q('.popups').append(el)
-    el.addEventListener('animationend', () => el.remove())
-  }
-
-  hurt(): void {
-    const v = this.q('.hurt-vignette')
-    v.classList.remove('flash')
-    void (v as HTMLElement).offsetWidth
-    v.classList.add('flash')
-  }
-
-  hint(hint: Hint | null): void {
-    this.hintKey = hint
-    this.renderHint()
-  }
-
-  private renderHint(): void {
-    const el = this.q('.hint')
-    const hint = this.hintKey
-    if (!hint) {
-      el.classList.remove('is-active')
-      return
-    }
-    const method = this.input.method
-    const glyph = method === 'gamepad' ? GLYPH.gamepad : GLYPH.keyboard
-    const key = hint === 'cores' ? 'hint.cores' : `hint.${hint}.${method === 'touch' && hint === 'look' ? 'keyboard' : method}`
-    const vars = { keys: glyph.keys, stick: hint === 'look' ? GLYPH.gamepad.stickR : GLYPH.gamepad.keys, key: hint === 'dash' ? glyph.dash : glyph.jump }
-    el.querySelector('span')!.innerHTML = this.i18n.t(key, vars)
-    el.classList.add('is-active')
-  }
-
-  private banner(text: string): void {
-    const el = this.q('.banner')
-    el.textContent = text
-    el.classList.remove('show')
-    void (el as HTMLElement).offsetWidth
-    el.classList.add('show')
-  }
-
-  // ─── results ────────────────────────────────────────────────────────────
-
-  showResults(run: RunState): void {
-    this.lastRun = run
-    this.savedRank = -1
-    const won = run.phase === 'won'
-    const el = this.q('[data-screen="results"]')
-    el.classList.toggle('is-won', won)
-    const titleKey = won ? 'results.won' : run.loseReason === 'time' ? 'results.lost.time' : 'results.lost.lives'
-    this.q('.results-title').setAttribute('data-i18n', titleKey)
-    const n = stars(run)
-    for (const [i, s] of this.qa('.results-stars .star').entries()) {
-      s.classList.toggle('is-on', i < n)
-      ;(s as HTMLElement).style.animationDelay = `${0.35 + i * 0.22}s`
-    }
-    const coreScore = run.score - run.timeBonus - run.lifeBonus
-    const fmt = (v: number) => v.toLocaleString(this.i18n.locale)
-    this.q('.r-cores').textContent = `${run.collected} / ${run.total}`
-    this.q('.r-core-score').textContent = fmt(coreScore)
-    this.q('.r-time').textContent = formatClock(run.elapsed)
-    this.q('.r-time-bonus').textContent = `+${fmt(run.timeBonus)}`
-    this.q('.r-life-bonus').textContent = `+${fmt(run.lifeBonus)}`
-    this.q('.r-total').textContent = fmt(run.score)
-    const best = this.save.data.leaderboard[0]?.score ?? 0
-    this.q('.results-best').classList.toggle('is-active', !run.unranked && run.score > best && run.score > 0)
-    const form = this.q('.results-save')
-    form.classList.toggle('is-hidden', run.unranked || run.score <= 0 || insertScore(this.save.data.leaderboard, this.entry(run)).rank < 0)
-    form.classList.remove('is-saved')
-    this.q<HTMLInputElement>('.results-name').value = this.save.data.playerName
-    this.q('.results-rank').textContent = ''
-    this.translate()
+    this.text('[data-target-pct]', `${Math.round(view.targetPct)}%`)
+    this.text('[data-pitch-st]', `${view.semitones.toFixed(1)} st`)
+    this.text('[data-gates]', `${view.gates}`)
+    this.text('[data-phrases]', `${view.phrases}`)
     this.show('results')
   }
 
-  private entry(run: RunState) {
-    return { name: this.q<HTMLInputElement>('.results-name')?.value.trim().slice(0, 16) || this.save.data.playerName, score: run.score, seconds: Math.round(run.elapsed), at: Date.now() }
-  }
-
-  private saveScore(): void {
-    if (!this.lastRun || this.lastRun.unranked || this.savedRank >= 0) return
-    const entry = this.entry(this.lastRun)
-    const { board, rank } = insertScore(this.save.data.leaderboard, entry)
-    this.save.update({ leaderboard: board, playerName: entry.name })
-    this.savedRank = rank
-    this.q('.results-save').classList.add('is-saved')
-    this.q('.results-rank').textContent = rank >= 0 ? this.i18n.t('results.rank', { rank: rank + 1 }) : ''
-    this.audio.play('ui')
-  }
-
-  private renderLeaderboard(): void {
-    const list = this.q('.board')
-    const board = this.save.data.leaderboard
-    if (board.length === 0) {
-      list.innerHTML = `<li class="board-empty">${this.i18n.t('leaderboard.empty')}</li>`
-      return
+  private bars(history: SessionRecord[], key: string, current: number, max: number, label: string): string {
+    const recent = history.slice(-7)
+    const values = recent.map(record => {
+      if (key === 'longest') return record.longestNote
+      if (key === 'target') return record.targetTime
+      if (key === 'pitch') return record.semitones
+      if (key === 'voiced') return record.voicedTime
+      return record.jellyfish
+    })
+    if (values.length === 0) values.push(current)
+    while (values.length < 7) {
+      values.unshift(0)
+      recent.unshift({ date: '' } as SessionRecord)
     }
-    list.innerHTML = board
-      .map((e, i) => `<li class="${i === this.savedRank ? 'is-me' : ''}"><b>${i + 1}</b><span class="board-name"></span><span>${formatClock(e.seconds)}</span><em>${e.score.toLocaleString(this.i18n.locale)}</em></li>`)
+    const ceiling = Math.max(max * 0.25, ...values, current, 0.001)
+    return values
+      .map((value, index) => {
+        const height = Math.max(3, Math.round((value / ceiling) * 100))
+        const record = recent[index]
+        const when = record?.date ? new Date(record.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : ''
+        return `<i style="height:${height}%" title="${label} ${value.toFixed(1)} · ${when}"></i>`
+      })
       .join('')
-    // Names are player-entered text: assign via textContent, never innerHTML.
-    list.querySelectorAll('.board-name').forEach((el, i) => (el.textContent = board[i].name))
   }
 
-  private renderBest(): void {
-    const best = this.save.data.leaderboard[0]?.score ?? 0
-    const el = this.q('.title-best')
-    el.classList.toggle('is-hidden', best <= 0)
-    el.textContent = this.i18n.t('menu.best', { score: best.toLocaleString(this.i18n.locale) })
+  // ─── live values ────────────────────────────────────────────────────────
+
+  setCalibration(view: CalibrationView): void {
+    if (view.line !== this.lastCalLine) {
+      this.lastCalLine = view.line
+      this.text('[data-cal-line]', view.line)
+    }
+    const progress = this.root.querySelector<HTMLElement>('[data-cal-progress]')
+    if (progress) progress.style.transform = `scaleX(${view.progress})`
+    const meter = this.root.querySelector<HTMLElement>('[data-cal-meter]')
+    if (meter) meter.style.transform = `scaleY(${Math.max(0.02, view.level)})`
+    this.text('[data-cal-time]', `${Math.ceil(10 - view.progress * 10)}`)
+  }
+
+  setHud(state: HudState): void {
+    this.setText('section', state.section)
+    this.setText('gates', `${state.gates}/${state.gatesTotal}`)
+    this.setText('jelly', `${state.jelly}/${state.jellyTotal}`)
+    this.setText('hint', state.hint)
+    const voice = this.root.querySelector<HTMLElement>('[data-voice]')
+    if (voice) {
+      const on = Math.round(state.voice * 12)
+      if (Number(voice.dataset.on) !== on) {
+        voice.dataset.on = String(on)
+        for (const [i, tick] of [...voice.querySelectorAll<HTMLElement>('i')].entries()) tick.classList.toggle('is-on', i < on)
+      }
+    }
+    const pitch = this.root.querySelector<HTMLElement>('[data-pitch]')
+    if (pitch) pitch.style.setProperty('--pitch', String(state.pitch))
+    if (state.jelly !== this.lastJelly) {
+      this.lastJelly = state.jelly
+      const lights = this.root.querySelector<HTMLElement>('[data-lights]')
+      if (lights) {
+        const items = [...lights.querySelectorAll<HTMLElement>('i')]
+        for (const [i, item] of items.entries()) item.classList.toggle('is-on', i < state.jelly)
+      }
+    }
+    const kelp = this.root.querySelector<HTMLElement>('[data-kelp]')
+    if (kelp) {
+      kelp.classList.toggle('is-active', state.kelp.active)
+      kelp.classList.toggle('is-open', state.kelp.open)
+      const dots = kelp.querySelectorAll<HTMLElement>('.kelp-dot')
+      for (const [i, dot] of [...dots].entries()) dot.classList.toggle('is-on', i < state.kelp.count)
+      const count = kelp.querySelector<HTMLElement>('[data-kelp-count]')
+      if (count) count.textContent = state.kelp.open ? 'open' : `${state.kelp.count} / ${state.kelp.needed}`
+    }
+    if (state.pod !== this.lastPod) {
+      this.lastPod = state.pod
+      this.setPod(state.pod)
+    }
+    const keyboard = this.root.querySelector<HTMLElement>('[data-keyboard]')
+    if (keyboard) keyboard.classList.toggle('is-active', state.keyboard)
+    this.lastHud = state
+  }
+
+  setHush(value: number): void {
+    this.root.style.setProperty('--hush', String(Math.min(1, Math.max(0, value))))
+  }
+
+  setStrain(on: boolean): void {
+    this.root.querySelector('[data-strain]')?.classList.toggle('is-on', on)
+  }
+
+  setPod(text: string | null): void {
+    const el = this.root.querySelector<HTMLElement>('[data-pod]')
+    if (!el) return
+    el.textContent = text ?? ''
+    el.classList.toggle('is-active', !!text)
+  }
+
+  setHushText(text: string | null): void {
+    const el = this.root.querySelector<HTMLElement>('[data-hush-text]')
+    if (!el) return
+    el.textContent = text ?? ''
+    el.classList.toggle('is-active', !!text)
+  }
+
+  micError(message: string): void {
+    this.showTitle(message)
   }
 
   // ─── settings ───────────────────────────────────────────────────────────
 
-  /** Re-read the save into the Settings controls (call after changing settings outside the UI). */
+  private bindSettings(): void {
+    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-setting-toggle]')) {
+      button.addEventListener('click', () => {
+        const key = button.dataset.settingToggle as 'muted' | 'reducedMotion'
+        this.actions.settings({ [key]: !this.save[key] })
+        this.refreshSettings()
+      })
+    }
+    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-quality]')) {
+      button.addEventListener('click', () => {
+        this.actions.settings({ quality: button.dataset.quality as SaveData['quality'] })
+        this.refreshSettings()
+      })
+    }
+  }
+
   refreshSettings(): void {
-    const d = this.save.data
-    this.q<HTMLInputElement>('[name="musicVolume"]').value = String(d.musicVolume)
-    this.q<HTMLInputElement>('[name="sfxVolume"]').value = String(d.sfxVolume)
-    this.q<HTMLInputElement>('[name="sensitivity"]').value = String(d.sensitivity)
-    for (const t of this.qa<HTMLButtonElement>('.toggle')) {
-      const on = d[t.dataset.setting as 'muted' | 'invertY' | 'reducedMotion'] === true
-      t.setAttribute('aria-pressed', String(on))
-      t.querySelector('span')!.setAttribute('data-i18n', on ? 'settings.on' : 'settings.off')
+    const setRange = (name: 'bedVolume' | 'sfxVolume') => {
+      const input = this.root.querySelector<HTMLInputElement>(`[name="${name}"]`)
+      if (!input) return
+      input.value = String(this.save[name])
+      input.style.setProperty('--fill', `${this.save[name] * 100}%`)
     }
-    for (const b of this.qa<HTMLButtonElement>('.seg button')) {
-      const key = b.parentElement!.dataset.setting as 'quality' | 'locale'
-      const current = key === 'locale' ? this.i18n.locale : d.quality
-      b.setAttribute('aria-pressed', String(b.dataset.value === current))
+    setRange('bedVolume')
+    setRange('sfxVolume')
+    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-setting-toggle]')) {
+      const key = button.dataset.settingToggle as 'muted' | 'reducedMotion'
+      button.setAttribute('aria-pressed', String(this.save[key]))
+      const value = button.querySelector('em')
+      if (value) value.textContent = this.save[key] ? 'on' : 'off'
     }
-    for (const r of this.qa<HTMLInputElement>('input[type="range"]')) r.style.setProperty('--fill', `${((Number(r.value) - Number(r.min)) / (Number(r.max) - Number(r.min))) * 100}%`)
-    this.translate()
+    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-quality]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.quality === this.save.quality))
+    }
+  }
+
+  private onInput(event: Event): void {
+    const input = event.target as HTMLInputElement
+    if (input.type !== 'range') return
+    const key = input.name as 'bedVolume' | 'sfxVolume'
+    const value = Number(input.value)
+    input.style.setProperty('--fill', `${value * 100}%`)
+    this.actions.settings({ [key]: value })
   }
 
   // ─── events ─────────────────────────────────────────────────────────────
 
-  private onClick(e: MouseEvent): void {
-    const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action], .toggle, .seg button')
+  private onClick(event: MouseEvent): void {
+    const target = (event.target as HTMLElement).closest<HTMLElement>('[data-action]')
     if (!target) return
-    this.audio.unlock()
-    if (target.matches('.toggle')) {
-      const key = target.dataset.setting as 'muted' | 'invertY' | 'reducedMotion'
-      this.actions.settings({ [key]: !this.save.data[key] })
-      this.refreshSettings()
-      this.audio.play('ui')
-      return
-    }
-    if (target.matches('.seg button')) {
-      const key = target.parentElement!.dataset.setting
-      if (key === 'quality') this.actions.settings({ quality: target.dataset.value as Quality })
-      if (key === 'locale') this.actions.settings({ locale: target.dataset.value as Locale })
-      this.refreshSettings()
-      this.audio.play('ui')
-      return
-    }
     const action = target.dataset.action
+    if (!action) return
     switch (action) {
-      case 'play': this.actions.play(); break
-      case 'resume': this.actions.resume(); break
-      case 'restart': this.actions.restart(); break
-      case 'quit': this.actions.quit(); break
-      case 'settings': this.push('settings'); break
-      case 'leaderboard': this.push('leaderboard'); break
-      case 'back': this.back(); break
-      case 'save-score': this.saveScore(); break
-      case 'pause': window.dispatchEvent(new CustomEvent('game:pause')); break
-    }
-  }
-
-  private onInput(e: Event): void {
-    const el = e.target as HTMLInputElement
-    if (el.type !== 'range') return
-    el.style.setProperty('--fill', `${((Number(el.value) - Number(el.min)) / (Number(el.max) - Number(el.min))) * 100}%`)
-    this.actions.settings({ [el.name]: Number(el.value) } as Partial<SaveData>)
-  }
-
-  private onKey(e: KeyboardEvent): void {
-    if (this.screen === 'hud' || this.screen === 'boot') return
-    const typing = (e.target as HTMLElement).matches?.('input[type="text"]')
-    if ((e.code === 'Escape' || (e.code === 'Backspace' && !typing)) && this.screen !== 'title') {
-      // The pause toggle in main.ts owns Escape on the pause screen itself.
-      if (this.screen !== 'pause' && this.screen !== 'results') {
-        e.preventDefault()
-        // Escape is also the pause toggle; consume it so leaving Settings doesn't resume the run.
-        this.input.consume('pause')
+      case 'dive':
+        target.blur()
+        this.setBusy(true)
+        this.actions.dive()
+        break
+      case 'dive-keyboard':
+        target.blur()
+        this.actions.diveKeyboard()
+        break
+      case 'resume':
+        this.actions.resume()
+        break
+      case 'restart':
+        this.actions.restart()
+        break
+      case 'title':
+        this.actions.title()
+        break
+      case 'pause':
+        this.actions.pause()
+        break
+      case 'settings':
+        this.showSettings(this.screen)
+        break
+      case 'sources':
+        this.showSources()
+        break
+      case 'back':
         this.back()
-      }
-      return
-    }
-    if (e.code === 'ArrowDown' || e.code === 'ArrowUp') {
-      e.preventDefault()
-      this.moveFocus(e.code === 'ArrowDown' ? 1 : -1)
+        break
     }
   }
 
-  /** Per-frame gamepad menu navigation (keyboard uses native focus + onKey). */
-  frame(frameSeconds: number): void {
-    if (this.input.method !== this.lastMethod) {
-      this.lastMethod = this.input.method
-      this.renderPrompts()
-      this.renderHint()
+  private back(): void {
+    if (this.screen === 'settings') {
+      this.refreshSettings()
+      this.show(this.settingsFrom === 'paused' ? 'paused' : 'title')
+    } else if (this.screen === 'sources') {
+      this.show(this.sourcesFrom === 'results' ? 'results' : this.sourcesFrom === 'paused' ? 'paused' : 'title')
     }
-    if (this.screen === 'hud' || this.screen === 'boot') return
-    if (this.input.method !== 'gamepad') {
-      this.input.consume('confirm')
-      this.input.consume('back')
-      return
-    }
-    const y = this.input.move.y
-    const x = this.input.move.x
-    this.navRepeat = Math.max(0, this.navRepeat - frameSeconds)
-    const active = document.activeElement as HTMLElement | null
-    if (Math.abs(y) > 0.6 && this.navRepeat <= 0) {
-      this.moveFocus(y < 0 ? 1 : -1)
-      this.navRepeat = 0.22
-    } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && active?.matches('input[type="range"]')) {
-      const r = active as HTMLInputElement
-      r.value = String(Number(r.value) + Math.sign(x) * Number(r.step || 0.1))
-      r.dispatchEvent(new Event('input', { bubbles: true }))
-      this.navRepeat = 0.12
-    } else if (Math.abs(x) > 0.6 && this.navRepeat <= 0 && active?.parentElement?.matches('.seg')) {
-      const sib = (Math.sign(x) > 0 ? active.nextElementSibling : active.previousElementSibling) as HTMLElement | null
-      sib?.focus()
-      this.navRepeat = 0.22
-    } else if (Math.abs(y) < 0.3 && Math.abs(x) < 0.3) {
-      this.navRepeat = 0
-    }
-    // Navigation and confirm may arrive together; activate the newly focused control.
-    if (this.input.consume('confirm')) (document.activeElement as HTMLElement | null)?.click()
-    if (this.input.consume('back') && this.screen !== 'title') this.back()
   }
 
-  private navItems(): HTMLElement[] {
-    const screen = this.q(`[data-screen="${this.screen}"]`)
-    return [...screen.querySelectorAll<HTMLElement>('[data-nav]')].filter(el => el.offsetParent !== null && !el.closest('.is-hidden'))
-  }
-
-  private moveFocus(dir: 1 | -1): void {
-    const items = this.navItems()
-    if (items.length === 0) return
-    // Buttons inside one segmented control count as a single row.
-    const rows: HTMLElement[][] = []
-    for (const el of items) {
-      const seg = el.parentElement?.matches('.seg') ? el.parentElement : null
-      const last = rows[rows.length - 1]
-      if (seg && last && last[0].parentElement === seg) last.push(el)
-      else rows.push([el])
-    }
-    const current = rows.findIndex(r => r.includes(document.activeElement as HTMLElement))
-    const next = rows[(current + dir + rows.length) % rows.length]
-    ;(next.find(el => el.getAttribute('aria-pressed') === 'true') ?? next[0]).focus()
+  setBusy(busy: boolean): void {
+    const button = this.root.querySelector<HTMLButtonElement>('[data-action="dive"]')
+    if (!button) return
+    button.disabled = busy
+    button.textContent = busy ? 'listening for a microphone…' : 'dive'
   }
 
   // ─── helpers ────────────────────────────────────────────────────────────
 
-  private translate(): void {
-    for (const el of this.root.querySelectorAll<HTMLElement>('[data-i18n]')) el.textContent = this.i18n.t(el.dataset.i18n!)
-    for (const el of this.root.querySelectorAll<HTMLElement>('[data-i18n-label]')) el.setAttribute('aria-label', this.i18n.t(el.dataset.i18nLabel!))
-    for (const el of this.root.querySelectorAll<HTMLInputElement>('[data-i18n-placeholder]')) el.placeholder = this.i18n.t(el.dataset.i18nPlaceholder!)
-    this.renderPrompts()
-    this.renderHint()
-    if (this.screen === 'title') this.renderBest()
-    if (this.screen === 'leaderboard') this.renderLeaderboard()
-    this.hudCache.clear()
-    document.title = this.i18n.t('game.title')
+  private setText(key: keyof HudState, value: string): void {
+    if (this.lastHud[key] === value) return
+    const el = this.root.querySelector<HTMLElement>(`[data-hud="${key}"]`)
+    if (el) el.textContent = value
   }
 
-  /** Bottom-bar button prompts follow the active input method. */
-  renderPrompts(): void {
-    const g = this.input.method === 'gamepad' ? GLYPH.gamepad : GLYPH.keyboard
-    const html = this.input.method === 'touch' ? '' : `<span>${g.select} ${this.i18n.t('prompt.select')}</span><span>${g.back} ${this.i18n.t('prompt.back')}</span>`
-    for (const el of this.qa('.prompts')) el.innerHTML = html
-  }
-
-  /** Update a HUD text slot only when it changed; returns true if it did. */
-  private set(slot: string, html: string): boolean {
-    if (this.hudCache.get(slot) === html) return false
-    this.hudCache.set(slot, html)
-    this.q(`[data-slot="${slot}"]`).innerHTML = html
-    return true
-  }
-
-  private q<T extends HTMLElement = HTMLElement>(sel: string): T {
-    return this.root.querySelector<T>(sel)!
-  }
-
-  private qa<T extends HTMLElement = HTMLElement>(sel: string): T[] {
-    return [...this.root.querySelectorAll<T>(sel)]
+  private text(selector: string, value: string): void {
+    const el = this.root.querySelector<HTMLElement>(selector)
+    if (el) el.textContent = value
   }
 
   private template(): string {
-    const range = (name: string, label: string, min: number, max: number, step: number) =>
-      `<label class="row"><span data-i18n="${label}"></span><input data-nav type="range" name="${name}" min="${min}" max="${max}" step="${step}"></label>`
-    const toggle = (setting: string, label: string) =>
-      `<div class="row"><span data-i18n="${label}"></span><button data-nav class="toggle" data-setting="${setting}" aria-pressed="false"><i></i><span></span></button></div>`
+    const lights = Array.from({ length: LIGHT_COUNT }, () => '<i></i>').join('')
+    const ticks = Array.from({ length: 12 }, () => '<i></i>').join('')
     return /* html */ `
-<section class="screen screen-boot is-active" data-screen="boot">
-  <div class="boot-logo" data-i18n="game.title"></div>
-  <div class="boot-bar"><i></i></div>
-  <div class="boot-label" data-i18n="boot.loading"></div>
+<section class="screen screen-boot" data-screen="boot">
+  <img class="boot-icon" src="./favicon.png" width="48" height="48" alt="" />
+  <div class="boot-mark">THE HUSH</div>
+  <div class="boot-bar" role="progressbar" aria-label="Loading the trench"><i></i></div>
+  <div class="boot-line">preparing the trench</div>
 </section>
 
 <section class="screen screen-title" data-screen="title">
-  <div class="title-vignette"></div>
-  <div class="title-best is-hidden"></div>
-  <div class="title-block">
-    <div class="logo">
-      <span class="logo-gem">${ICON.core}</span>
-      <h1 class="logo-text" data-i18n="game.title"></h1>
+  <div class="title-main">
+    <p class="eyebrow">a voice-powered dive</p>
+    <h1 class="wordmark">THE<br />HUSH</h1>
+    <p class="pitch-copy">Around nine in ten people with Parkinson's develop a quiet voice. The treatment works — and it is boring. So we made the drill the game.</p>
+    <p class="pitch-copy strong">Your loudness is the light. A held note is how you swim. A pitch glide is how you steer. No hands.</p>
+    <div class="privacy">
+      <span class="privacy-dot"></span>
+      <span>This game listens to your voice to play. Sound is processed on this device and never leaves it.</span>
     </div>
-    <p class="tagline" data-i18n="game.tagline"></p>
-    <nav class="menu">
-      <button data-nav class="btn btn-primary" data-action="play"><span data-i18n="menu.play"></span></button>
-      <button data-nav class="btn" data-action="leaderboard"><span data-i18n="menu.leaderboard"></span></button>
-      <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
+    <div class="cta">
+      <button class="btn btn-primary" data-action="dive" data-focus>dive</button>
+      <button class="btn" data-action="dive-keyboard">dive with keyboard</button>
+    </div>
+    <p class="mic-error" data-mic-error hidden></p>
+    <nav class="title-links">
+      <button data-action="settings">settings</button>
+      <button data-action="sources">sources &amp; safety</button>
     </nav>
+    <p class="footnote">Inspired by loud-voice therapy. Not endorsed by LSVT Global. Nobody with Parkinson's has tested this game yet.</p>
   </div>
-  <footer class="bottom-bar"><div class="prompts"></div><small data-i18n="credits.fonts"></small></footer>
+  <aside class="title-instrument" aria-label="How your voice becomes the world">
+    <p class="eyebrow">the instrument is you</p>
+    <div class="instrument-row"><span class="instrument-glyph">◉</span><div><b>loudness</b><span>light · speed</span></div></div>
+    <div class="instrument-row"><span class="instrument-glyph">↟</span><div><b>a held note</b><span>forward motion</span></div></div>
+    <div class="instrument-row"><span class="instrument-glyph">↕</span><div><b>pitch</b><span>rise · dive</span></div></div>
+    <div class="instrument-row"><span class="instrument-glyph">◌</span><div><b>silence</b><span>the Hush closes in</span></div></div>
+    <p class="instrument-note">hands free by design<br />five-minute sessions<br />headphones optional</p>
+  </aside>
+</section>
+
+<section class="screen screen-cal" data-screen="calibrating">
+  <div class="cal-inner">
+    <p class="eyebrow">calibrating your voice</p>
+    <p class="cal-line" data-cal-line aria-live="polite">find a comfortable distance from the microphone</p>
+    <div class="cal-meter"><i data-cal-meter></i></div>
+    <div class="cal-progress"><i data-cal-progress></i></div>
+    <p class="cal-time"><b data-cal-time>10</b> seconds</p>
+  </div>
 </section>
 
 <section class="screen screen-hud" data-screen="hud">
-  <div class="hurt-vignette"></div>
-  <div class="popups"></div>
-  <div class="hud-top-left">
-    <div class="hud-panel hud-cores"><span class="hud-core-icon">${ICON.core}</span><b data-slot="cores"></b></div>
-    <div class="hud-score"><span data-i18n="hud.score"></span><b data-slot="score"></b></div>
+  <div class="hush-vignette" aria-hidden="true"></div>
+  <div class="strain-vignette" data-strain aria-hidden="true"></div>
+  <header class="hud-top">
+    <div class="hud-section"><span class="hud-label">section</span><b data-hud="section">the trench</b></div>
+    <div class="hud-counts">
+      <span class="hud-count"><b data-hud="gates">0/24</b><em>gates</em></span>
+      <span class="hud-count hud-lights"><b data-hud="jelly">0/30</b><em>lights</em><span class="lights" data-lights>${lights}</span></span>
+    </div>
+    <button class="hud-pause" data-action="pause" aria-label="Pause">❚❚</button>
+  </header>
+  <div class="pod-line" data-pod aria-live="polite"></div>
+  <div class="hush-line" data-hush-text aria-live="assertive"></div>
+  <div class="kelp-prompt" data-kelp>
+    <span class="kelp-title">say it loud: I'm on my way.</span>
+    <span class="kelp-dots"><i class="kelp-dot"></i><i class="kelp-dot"></i><i class="kelp-dot"></i><i class="kelp-dot"></i></span>
+    <span class="kelp-count" data-kelp-count>0 / 4</span>
   </div>
-  <div class="hud-top-center">
-    <div class="hud-clock"><b data-slot="clock"></b></div>
-    <div class="hud-compass"><span class="hud-compass-arrow">${ICON.arrow}</span><b data-slot="distance"></b></div>
-  </div>
-  <div class="hud-top-right">
-    <div class="hud-cells">${`<span class="hud-cell">${ICON.cell}</span>`.repeat(CONFIG.run.lives)}</div>
-    <button class="hud-pause" data-action="pause" data-i18n-label="touch.pause">${ICON.pause}</button>
-  </div>
-  <div class="hud-combo"><b data-slot="combo"></b><span data-i18n="hud.combo"></span><div class="hud-combo-bar"><i></i></div></div>
-  <div class="banner"></div>
-  <div class="hint"><span></span></div>
-  <div class="touch">
-    <div class="touch-stick"><i></i></div>
-    <button class="touch-btn touch-dash" data-touch="dash"><span data-i18n="touch.dash"></span></button>
-    <button class="touch-btn touch-jump" data-touch="jump"><span data-i18n="touch.jump"></span></button>
-  </div>
+  <footer class="hud-bottom">
+    <div class="voice-meter"><span class="hud-label">voice</span><div class="ticks" data-voice>${ticks}</div></div>
+    <p class="hud-hint" data-hud="hint"></p>
+    <div class="pitch-meter"><span class="hud-label">pitch</span><div class="pitch-track" data-pitch><i></i></div></div>
+  </footer>
+  <div class="keyboard-flag" data-keyboard>keyboard fallback · space sings · ↑↓ bends</div>
 </section>
 
-<section class="screen screen-pause screen-modal" data-screen="pause">
+<section class="screen screen-pause" data-screen="paused">
   <div class="modal">
-    <h2 class="modal-title" data-i18n="pause.title"></h2>
-    <nav class="menu">
-      <button data-nav class="btn btn-primary" data-action="resume"><span data-i18n="menu.continue"></span></button>
-      <button data-nav class="btn" data-action="restart"><span data-i18n="menu.restart"></span></button>
-      <button data-nav class="btn" data-action="settings"><span data-i18n="menu.settings"></span></button>
-      <button data-nav class="btn" data-action="quit"><span data-i18n="menu.quit"></span></button>
-    </nav>
+    <p class="eyebrow">the trench waits</p>
+    <h2>paused</h2>
+    <p class="modal-copy">Take your time. The Hush does not move while you are here.</p>
+    <div class="modal-actions">
+      <button class="btn btn-primary" data-action="resume" data-focus>resume</button>
+      <button class="btn" data-action="restart">restart dive</button>
+      <button class="btn" data-action="settings">settings</button>
+      <button class="btn" data-action="title">surface</button>
+    </div>
+    <p class="key-note">P resumes · space sings · ↑ ↓ bend the note</p>
   </div>
-  <footer class="bottom-bar"><div class="prompts"></div></footer>
 </section>
 
-<section class="screen screen-settings screen-modal" data-screen="settings">
+<section class="screen screen-settings" data-screen="settings">
   <div class="modal modal-wide">
-    <h2 class="modal-title" data-i18n="settings.title"></h2>
+    <p class="eyebrow">settings</p>
+    <h2>the room around you</h2>
     <div class="settings-grid">
-      <fieldset><legend data-i18n="settings.audio"></legend>
-        ${range('musicVolume', 'settings.music', 0, 1, 0.05)}
-        ${range('sfxVolume', 'settings.sfx', 0, 1, 0.05)}
-        ${toggle('muted', 'settings.mute')}
-      </fieldset>
-      <fieldset><legend data-i18n="settings.controls"></legend>
-        ${range('sensitivity', 'settings.sensitivity', 0.2, 3, 0.1)}
-        ${toggle('invertY', 'settings.invertY')}
-      </fieldset>
-      <fieldset><legend data-i18n="settings.display"></legend>
-        <div class="row"><span data-i18n="settings.quality"></span><div class="seg" data-setting="quality">
-          <button data-nav data-value="low" data-i18n="settings.quality.low"></button><button data-nav data-value="medium" data-i18n="settings.quality.medium"></button><button data-nav data-value="high" data-i18n="settings.quality.high"></button>
-        </div></div>
-        ${toggle('reducedMotion', 'settings.reducedMotion')}
-        <div class="row"><span data-i18n="settings.language"></span><div class="seg" data-setting="locale">
-          <button data-nav data-value="en" lang="en">English</button><button data-nav data-value="zh-CN" lang="zh-CN">简体中文</button>
-        </div></div>
-      </fieldset>
+      <div class="settings-group">
+        <h3>sound</h3>
+        <label class="slider"><span>ambience</span><input type="range" name="bedVolume" min="0" max="1" step="0.05" /></label>
+        <label class="slider"><span>events</span><input type="range" name="sfxVolume" min="0" max="1" step="0.05" /></label>
+        <div class="setting-row"><span>mute all</span><button class="toggle" data-setting-toggle="muted" aria-pressed="false"><i></i><em>off</em></button></div>
+        <p class="setting-note">All game audio stays quiet beneath your voice and ducks 12 dB whenever you sing.</p>
+      </div>
+      <div class="settings-group">
+        <h3>picture</h3>
+        <div class="setting-row"><span>graphics</span><div class="seg"><button data-quality="low">low</button><button data-quality="medium">medium</button><button data-quality="high">high</button></div></div>
+        <div class="setting-row"><span>reduce camera motion</span><button class="toggle" data-setting-toggle="reducedMotion" aria-pressed="false"><i></i><em>off</em></button></div>
+        <p class="setting-note">No flashing. Every full-screen brightness change is a ramp of 300 ms or longer.</p>
+      </div>
     </div>
-    <nav class="menu menu-row"><button data-nav class="btn" data-action="back"><span data-i18n="menu.back"></span></button></nav>
+    <div class="modal-actions row"><button class="btn" data-action="back" data-focus>back</button></div>
   </div>
-  <footer class="bottom-bar"><div class="prompts"></div></footer>
 </section>
 
-<section class="screen screen-leaderboard screen-modal" data-screen="leaderboard">
-  <div class="modal">
-    <h2 class="modal-title" data-i18n="leaderboard.title"></h2>
-    <div class="board-head"><b>#</b><span></span><span data-i18n="leaderboard.time"></span><em data-i18n="leaderboard.score"></em></div>
-    <ol class="board"></ol>
-    <nav class="menu menu-row"><button data-nav class="btn" data-action="back"><span data-i18n="menu.back"></span></button></nav>
+<section class="screen screen-sources" data-screen="sources">
+  <div class="modal modal-sources">
+    <p class="eyebrow">sources &amp; safety</p>
+    <h2>what this is</h2>
+    <div class="sources-body">
+      <p><b>A practice companion.</b> The Hush turns loud-voice drills — sustained "ah", pitch glides and functional phrases — into a five-minute dive. It is inspired by the structure of LSVT LOUD: 16 one-hour sessions, four times a week for four weeks. It is not that programme, not a replacement for it, and not endorsed by LSVT Global.</p>
+      <p><b>What the research says.</b> Up to 89% of people with Parkinson's develop speech or voice changes. The treatment works, but it is hard to sustain because the drills are repetitive and because a quiet voice is hard to hear. This game gives loudness a visible consequence: light, motion and the shape of the trench.</p>
+      <p><b>Nobody with Parkinson's has tested this game yet.</b> It is a prototype, not evidence. If you have Parkinson's, talk to your speech and language therapist before using it.</p>
+      <p><b>Privacy.</b> The microphone is read through the Web Audio API on this device. Your voice is never uploaded and never written to disk. The six longest phrases are held only in memory and disappear when the tab closes. Session numbers stay in this browser's localStorage.</p>
+      <p><b>Comfort.</b> Hands-free controls are there for tremor. High contrast and no red are deliberate. There is no fail state, no score penalty and no jump scare. If you feel strained or dizzy, stop and rest. The amber edge means "easy. loud, not strained."</p>
+      <p><b>Not a medical device.</b> This is not diagnosis, treatment, or a replacement for a speech and language therapist.</p>
+      <h3>Sources</h3>
+      <ul class="source-list">
+        <li><a href="https://med.stanford.edu/parkinsons/treating-PD/speech-therapy" target="_blank" rel="noreferrer">Stanford Medicine — Speech therapy in Parkinson's</a></li>
+        <li><a href="https://nm.org/conditions-and-care-areas/rehabilitation-services/speech-therapy/Components/specialty-treatments-and-services/LSVT%20LOUD-SPEAK%20OUT" target="_blank" rel="noreferrer">Northwestern Medicine — LSVT LOUD / SPEAK OUT</a></li>
+        <li><a href="https://www.asha.org/siteassets/ebp/value-of-slp-in-treating-people-with-parkinsons-factsheet.pdf" target="_blank" rel="noreferrer">ASHA — Value of the SLP in treating people with Parkinson's (PDF)</a></li>
+      </ul>
+      <p class="credits">Built with Three.js. All geometry, light and sound are procedural. Type: ManusCC0 (CC0 1.0). No generated images or voices.</p>
+    </div>
+    <div class="modal-actions row"><button class="btn" data-action="back" data-focus>back</button></div>
   </div>
-  <footer class="bottom-bar"><div class="prompts"></div></footer>
 </section>
 
-<section class="screen screen-results screen-modal" data-screen="results">
-  <div class="modal modal-results">
-    <div class="results-stars">${`<span class="star">${ICON.star}</span>`.repeat(3)}</div>
-    <h2 class="results-title modal-title"></h2>
-    <div class="results-best" data-i18n="results.newBest"></div>
-    <dl class="results-table">
-      <div><dt data-i18n="results.cores"></dt><dd class="r-cores"></dd><dd class="r-core-score"></dd></div>
-      <div><dt data-i18n="results.time"></dt><dd class="r-time"></dd><dd></dd></div>
-      <div class="r-bonus"><dt data-i18n="results.timeBonus"></dt><dd></dd><dd class="r-time-bonus"></dd></div>
-      <div class="r-bonus"><dt data-i18n="results.lifeBonus"></dt><dd></dd><dd class="r-life-bonus"></dd></div>
-      <div class="r-total-row"><dt data-i18n="results.total"></dt><dd></dd><dd class="r-total"></dd></div>
-    </dl>
-    <div class="results-save">
-      <input data-nav class="results-name" type="text" maxlength="16" autocomplete="off" spellcheck="false" data-i18n-placeholder="results.name">
-      <button data-nav class="btn btn-small" data-action="save-score"><span data-i18n="results.save"></span></button>
-      <span class="results-saved" data-i18n="results.saved"></span>
-      <span class="results-rank"></span>
+<section class="screen screen-results" data-screen="results">
+  <div class="results">
+    <p class="eyebrow">session complete · <span data-date></span></p>
+    <h2>the pod sings back</h2>
+    <p class="results-sub">Every number below is yours. Nothing left this device.</p>
+    <div class="metric-grid">
+      <article class="metric">
+        <span class="metric-label">longest held note</span>
+        <b class="metric-value" data-metric="longest">0.0<small>s</small></b>
+        <div class="bars" data-bars="longest"></div>
+      </article>
+      <article class="metric">
+        <span class="metric-label">at or above target</span>
+        <b class="metric-value" data-metric="target">0.0<small>s</small></b>
+        <span class="metric-sub"><b data-target-pct>0%</b> of voiced time</span>
+        <div class="bars" data-bars="target"></div>
+      </article>
+      <article class="metric">
+        <span class="metric-label">pitch range</span>
+        <b class="metric-value" data-metric="pitch">—<small>Hz</small></b>
+        <span class="metric-sub"><b data-pitch-st>0.0 st</b> lowest to highest</span>
+        <div class="bars" data-bars="pitch"></div>
+      </article>
+      <article class="metric">
+        <span class="metric-label">total voiced time</span>
+        <b class="metric-value" data-metric="voiced">0.0<small>s</small></b>
+        <div class="bars" data-bars="voiced"></div>
+      </article>
+      <article class="metric">
+        <span class="metric-label">jellyfish woken</span>
+        <b class="metric-value" data-metric="jelly">0<small>/ 30</small></b>
+        <div class="bars" data-bars="jelly"></div>
+      </article>
+      <article class="metric metric-notes">
+        <span class="metric-label">this dive</span>
+        <span class="metric-sub"><b data-gates>0</b> gates passed</span>
+        <span class="metric-sub"><b data-phrases>0</b> phrases kept in memory</span>
+        <span class="metric-sub">last 7 sessions · small bars</span>
+      </article>
     </div>
-    <nav class="menu menu-row">
-      <button data-nav class="btn btn-primary" data-action="restart"><span data-i18n="results.retry"></span></button>
-      <button data-nav class="btn" data-action="quit"><span data-i18n="results.title"></span></button>
-    </nav>
+    <div class="results-actions">
+      <button class="btn btn-primary" data-action="restart" data-focus>dive again</button>
+      <button class="btn" data-action="title">surface</button>
+      <button class="btn" data-action="sources">sources &amp; safety</button>
+    </div>
+    <p class="disclaimer">A practice companion. Not a medical device and not a replacement for a speech and language therapist.</p>
   </div>
 </section>`
   }
