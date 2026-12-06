@@ -185,7 +185,7 @@ h1:focus, h2:focus { outline: none; }
 .touch-button.is-down { transform: scale(0.94); background: rgba(169, 239, 255, 0.16); }
 .touch-leap { right: max(24px, var(--safe-r)); bottom: calc(30px + var(--safe-b)); width: 78px; height: 78px; }
 .touch-scan { right: max(112px, calc(var(--safe-r) + 112px)); bottom: calc(94px + var(--safe-b)); width: 62px; height: 62px; font-size: 7.5px; border-color: rgba(169, 239, 255, 0.28); }
-html.is-touch .hud::before { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 300px; background: linear-gradient(to top, rgba(0, 0, 0, 0.9) 0%, rgba(0, 0, 0, 0.6) 55%, transparent 100%); pointer-events: none; }
+html.is-touch .hud::before { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 330px; background: linear-gradient(to top, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.78) 58%, transparent 100%); pointer-events: none; }
 html.is-touch .touch-ui { display: block; }
 html.is-touch .touch-notes { display: block; max-width: 34ch; font-family: var(--mono); font-size: 9px; line-height: 1.7; letter-spacing: 0.06em; color: var(--dim); }
 html.is-touch .controls-grid { display: none; }
