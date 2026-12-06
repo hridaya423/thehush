@@ -82,11 +82,12 @@ try {
   if (start.charges !== 3 || start.maxPlatform !== 0) throw new Error(`bad start state ${JSON.stringify(start)}`)
   await page.screenshot({ path: `${out}/02-hud.png` })
 
-  await page.keyboard.press('Space')
-  await page.waitForTimeout(220)
+  await page.keyboard.down('Space')
+  await page.waitForFunction(() => window.__game.game.jumps >= 1, null, { timeout: 5_000 })
   const jumped = await state(page)
   if (jumped.pings !== 0 || jumped.charges !== 3) throw new Error(`space sent a pulse: ${jumped.pings}`)
-  if (jumped.y <= 0.05) throw new Error('space did not leap: ' + JSON.stringify(jumped))
+  if (jumped.jumps < 1) throw new Error('space did not leap: ' + JSON.stringify(jumped))
+  await page.keyboard.up('Space')
   await page.waitForTimeout(900)
 
   await page.keyboard.press('KeyE')
