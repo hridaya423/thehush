@@ -849,6 +849,18 @@ input[type='range']::-moz-range-thumb { width: 9px; height: 9px; border: 0; bord
   .title-links { margin-top: 18px; }
   .footnote { margin-top: 18px; }
 }
+@media (max-height: 800px) and (min-width: 941px) {
+  .screen-title {
+    padding-top: calc(4vh + var(--safe-t));
+    padding-bottom: calc(3vh + var(--safe-b));
+  }
+  .wordmark { font-size: clamp(80px, 11.5vw, 150px); margin: 14px 0 24px; }
+  .pitch-copy { font-size: 14.5px; line-height: 1.5; }
+  .privacy { margin-top: 18px; padding-top: 12px; }
+  .cta { margin-top: 20px; }
+  .title-links { margin-top: 22px; }
+  .footnote { margin-top: 22px; font-size: 8.5px; line-height: 1.55; }
+}
 @media (max-height: 540px) {
   .screen-title { align-items: start; padding-top: calc(3vh + var(--safe-t)); padding-bottom: calc(3vh + var(--safe-b)); }
   .wordmark { font-size: clamp(48px, 15vh, 78px); margin: 8px 0 12px; }
