@@ -260,6 +260,10 @@ export class AudioEngine {
     this.chime([392, 587.3, 784, 1174.7], 0.11, 2.2)
   }
 
+  resonance(): void {
+    this.chime([440, 659.3, 880], 0.07, 1.3)
+  }
+
   goal(): void {
     this.chime([523.3, 784, 1046.5, 1568], 0.16, 3.4)
   }

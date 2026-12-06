@@ -71,6 +71,21 @@ describe('the level grammar', () => {
     expect(level.platforms.filter(p => p.kind === 'checkpoint')).toHaveLength(4)
   })
 
+  it('plants self-lit lamp shelves as landmarks between checkpoints', () => {
+    const lamps = level.platforms.filter(p => p.kind === 'lamp')
+    expect(lamps.length).toBeGreaterThanOrEqual(5)
+    expect(lamps.length).toBeLessThanOrEqual(9)
+  })
+
+  it('hangs every echo just past a shelf edge, within one lean', () => {
+    for (const echo of level.echoes) {
+      const p = level.platforms[echo.platformId]
+      expect(Math.abs(echo.x - p.x)).toBeGreaterThan(p.w / 2)
+      const edgeX = p.x + Math.sign(echo.x - p.x) * (p.w / 2 - 0.38)
+      expect(Math.hypot(echo.x - edgeX, echo.y - (p.y + 0.8))).toBeLessThan(CONFIG.sonar.echoRadius + 0.4)
+    }
+  })
+
   it('keeps every hop inside the tested jump envelope', () => {
     for (let i = 1; i < level.platforms.length; i += 1) {
       expect(canReach(level.platforms[i - 1], level.platforms[i])).toBe(true)

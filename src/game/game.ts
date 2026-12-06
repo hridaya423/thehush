@@ -19,6 +19,13 @@ import { addCharges, clamp01, formatTime, spendCharge, tickRecharge, type Charge
 
 export type GameMode = 'attract' | 'playing' | 'paused' | 'hush' | 'results'
 
+const TUTORIAL_HINTS = [
+  'move with w a s d. the shelves are closer than they look.',
+  'press e. a pulse finds one edge, then lets it go.',
+  'space leaps. hold it — the high shelves ask for it.',
+  'stand still. the water returns a pulse.',
+]
+
 export type HudState = {
   section: string
   platforms: number
@@ -27,12 +34,15 @@ export type HudState = {
   checkpointsTotal: number
   echoes: number
   echoesTotal: number
+  flow: number
+  flowNeed: number
   charges: number
   maxCharges: number
   recharge: number
   depth: number
   time: number
   hint: string
+  tutorial: number
   keyboard: boolean
 }
 
@@ -71,6 +81,13 @@ export class Game {
   checkpointId = 0
   maxPlatform = 0
   echoes = 0
+  flow = 0
+  jumps = 0
+  /** The first descent teaches by doing; later runs skip the lesson. */
+  showTutorial = true
+  tutorialStep = 4
+  private tutorialTravel = 0
+  private readonly tutorialOrigin = new THREE.Vector3()
   private elapsed = 0
   private attractTime = 0
   private attractPulse = 0
@@ -95,9 +112,9 @@ export class Game {
     this.world = new World(this.scene, this.level, this.pulse)
     this.follow = new FollowCamera(1)
     this.diver = createDiverMesh(this.scene)
-    this.scene.add(new THREE.HemisphereLight(0x1b3442, 0x000000, 0.32))
-    this.scene.add(new THREE.AmbientLight(0x08151c, 0.55))
-    const rim = new THREE.DirectionalLight(0x9cc7d6, 0.35)
+    this.scene.add(new THREE.HemisphereLight(0x1b3442, 0x000000, 0.14))
+    this.scene.add(new THREE.AmbientLight(0x08151c, 0.26))
+    const rim = new THREE.DirectionalLight(0x9cc7d6, 0.16)
     rim.position.set(-4, 10, 6)
     this.scene.add(rim)
     this.startAttract()
@@ -132,10 +149,14 @@ export class Game {
     this.checkpointId = 0
     this.maxPlatform = 0
     this.echoes = 0
+    this.flow = 0
+    this.jumps = 0
     this.charges = { charges: CONFIG.sonar.maxCharges, recharge: 0 }
     this.pingCooldown = 0
-    this.hint = 'space leaps and sends a pulse. three pulses. stand still to recharge.'
-    this.hintUntil = 14
+    this.tutorialStep = this.showTutorial ? 0 : 4
+    this.tutorialTravel = 0
+    this.hint = this.showTutorial ? TUTORIAL_HINTS[0] : 'e: pulse. space: leap (hold for height).'
+    this.hintUntil = this.elapsed + 12
     this.toastUntil = 0
     this.hushTime = 0
     this.sectionIndex = -1
@@ -148,6 +169,7 @@ export class Game {
     this.world.reset()
     this.body.reset(this.spawnAt(this.level.startId))
     this.body.grounded = true
+    this.tutorialOrigin.copy(this.body.position)
     // A free opening echo teaches the language without spending one of the three carried pings.
     this.pulse.emit(this.body.position.clone().add(new THREE.Vector3(0, 1, 0)), 0.8, 0.4, this.elapsed)
     this.diver.group.visible = true
@@ -156,7 +178,7 @@ export class Game {
     this.hooks.mode('playing')
     this.hooks.hush(0)
     this.hooks.hushText(null)
-    this.hooks.toast('a pulse is also a leap')
+    this.hooks.toast(this.showTutorial ? 'a free pulse. press e to answer the dark.' : 'the water is listening')
     this.toastUntil = this.elapsed + 2.4
     this.emitHud(true)
     this.world.setActiveCheckpoint(0, true)
@@ -164,6 +186,7 @@ export class Game {
 
   pause(): void {
     if (this.mode !== 'playing') return
+    this.pulse.clear()
     this.pausedFrom = this.mode
     this.mode = 'paused'
     this.input.unlockPointer()
@@ -234,23 +257,42 @@ export class Game {
       jumpHeld: this.input.held('jump'),
       run: this.input.held('sprint'),
     }
-    if (jumpPressed || scan) this.tryPing(false)
+    if (scan) this.tryPing(false)
 
     const events = this.body.update(dt, moveInput, this.aabbs)
-    if (events.jumped) this.audio.jump()
+    if (events.jumped) {
+      this.jumps += 1
+      this.audio.jump()
+    }
     if (events.landed) {
       this.audio.land(events.hardLanding ? 1 : 0.55)
-      // A refund is for discovering a new shelf, not for hopping in place on the same one.
+      // Resonance is for discovering new shelves, not for hopping in place on the same one.
+      // Three in a row returns a pulse; falling breaks the chain.
       const landedOn = this.platformUnderfoot()
-      if (landedOn && landedOn.id > this.maxPlatform && this.charges.charges < CONFIG.sonar.maxCharges) {
-        addCharges(this.charges, CONFIG.sonar.landingRefund)
-        this.showToast('new ground returned a pulse')
+      if (landedOn && landedOn.id > this.maxPlatform) {
+        this.flow += 1
+        if (this.flow >= CONFIG.sonar.chainNeed) {
+          this.flow = 0
+          if (this.charges.charges < CONFIG.sonar.maxCharges) addCharges(this.charges, CONFIG.sonar.chainBonus)
+          this.audio.resonance()
+          this.showToast('resonance. the water returns a pulse.')
+          this.emitHud(true)
+        }
       }
     }
     const speed = Math.hypot(this.body.velocity.x, this.body.velocity.z)
     if (tickRecharge(this.charges, this.body.grounded, speed, dt)) {
       this.audio.recharge()
       this.showToast('one pulse returned')
+      if (this.tutorialStep === 3) this.advanceTutorial(4)
+    }
+    if (this.tutorialStep === 0) {
+      this.tutorialTravel = Math.max(this.tutorialTravel, this.body.position.distanceTo(this.tutorialOrigin))
+      if (this.tutorialTravel > 2.6) this.advanceTutorial(1)
+    } else if (this.tutorialStep === 1 && this.pings > 0) {
+      this.advanceTutorial(2)
+    } else if (this.tutorialStep === 2 && this.jumps > 0) {
+      this.advanceTutorial(3)
     }
 
     this.updatePlatformProgress()
@@ -374,6 +416,7 @@ export class Game {
     this.mode = 'hush'
     this.hushTime = 0
     this.falls += 1
+    this.flow = 0
     this.hushFrom.copy(this.body.position)
     this.audio.splash()
     this.input.unlockPointer()
@@ -390,6 +433,7 @@ export class Game {
     this.follow.snap(this.body)
     this.pulse.clear()
     this.charges = { charges: CONFIG.sonar.maxCharges, recharge: 0 }
+    this.flow = 0
     this.hushTime = 0
     this.mode = 'playing'
     this.world.setActiveCheckpoint(this.checkpointIndex, false)
@@ -444,11 +488,24 @@ export class Game {
     this.toastUntil = text ? this.elapsed + 2.6 : 0
   }
 
+  private advanceTutorial(step: number): void {
+    this.tutorialStep = step
+    if (step < 4) {
+      this.hint = TUTORIAL_HINTS[step]
+      this.hintUntil = this.elapsed + 12
+    } else {
+      this.hint = 'the dark is open. follow what the pulse remembers.'
+      this.hintUntil = this.elapsed + 6
+    }
+    this.emitHud(true)
+  }
+
   private currentHint(): string {
     if (this.charges.charges <= 0) return 'empty. stand still — the water gives one back.'
+    if (this.tutorialStep < 4) return TUTORIAL_HINTS[this.tutorialStep]
     if (this.elapsed < this.hintUntil) return this.hint
     if (this.checkpointIndex > 0) return 'follow the edges. the jellyfish will catch you.'
-    return 'space: leap + pulse.  e: pulse only.  shift: run.'
+    return 'e or click: send a pulse.  space: leap (hold for height).  shift: run.'
   }
 
   emitHud(force = false): void {
@@ -462,12 +519,15 @@ export class Game {
       checkpointsTotal: this.level.checkpointIds.length,
       echoes: this.echoes,
       echoesTotal: this.level.echoes.length,
+      flow: this.flow,
+      flowNeed: CONFIG.sonar.chainNeed,
       charges: this.charges.charges,
       maxCharges: CONFIG.sonar.maxCharges,
       recharge: clamp01(this.charges.recharge / CONFIG.sonar.rechargeSeconds),
       depth: Math.max(0, -this.body.position.y),
       time: this.runTime,
       hint: this.currentHint(),
+      tutorial: this.tutorialStep < 4 ? this.tutorialStep + 1 : 0,
       keyboard: this.input.method === 'keyboard',
     })
     void p

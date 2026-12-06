@@ -15,6 +15,7 @@ export class FollowCamera {
   distance = CONFIG.camera.distance
   private manualFor = 0
   private currentTarget = new THREE.Vector3()
+  private ahead = new THREE.Vector3()
   private desired = new THREE.Vector3()
   private initialized = false
 
@@ -43,6 +44,7 @@ export class FollowCamera {
   }
 
   snap(body: PlayerBody): void {
+    this.ahead.set(0, 0, 0)
     this.currentTarget.copy(body.position).add(new THREE.Vector3(0, 1.1, 0))
     this.place(this.currentTarget, 0, true)
     this.initialized = true
@@ -58,7 +60,14 @@ export class FollowCamera {
       while (diff < -Math.PI) diff += Math.PI * 2
       this.yaw += diff * (1 - Math.exp(-CONFIG.camera.align * dt))
     }
-    const target = body.position.clone().add(new THREE.Vector3(0, 1.08, 0))
+    // Lead the diver slightly so jumps and landings are already in frame instead of arriving late.
+    const leadX = clamp(body.velocity.x * 0.22, -2.4, 2.4)
+    const leadZ = clamp(body.velocity.z * 0.22, -2.4, 2.4)
+    const leadY = clamp(body.velocity.y * 0.055, -0.7, 1.1)
+    this.ahead.x = damp(this.ahead.x, leadX, 3.4, dt)
+    this.ahead.y = damp(this.ahead.y, leadY, 4.2, dt)
+    this.ahead.z = damp(this.ahead.z, leadZ, 3.4, dt)
+    const target = body.position.clone().add(this.ahead).add(new THREE.Vector3(0, 1.08, 0))
     if (!this.initialized) {
       this.snap(body)
       return

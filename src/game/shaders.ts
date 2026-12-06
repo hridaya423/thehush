@@ -24,6 +24,28 @@ float pulseBand(vec3 p, vec4 a, vec4 b) {
   return band * fade * b.x;
 }
 
+// A wavefront alone is honest but unreadable: by the time it reaches the next shelf it is already
+// leaving it. The trail keeps every edge the wave has touched lit for about a second, so a ping
+// leaves a map you can actually aim with.
+float pulseTrail(vec3 p, vec4 a, vec4 b) {
+  if (a.w < 0.0 || b.w <= 0.0) return 0.0;
+  float age = uTime - a.w;
+  if (age < 0.0 || age > ${PULSE_LIFE.toFixed(1)}) return 0.0;
+  float d = distance(p, a.xyz);
+  float r = age * uPulseSpeed;
+  if (d > r) return 0.0;
+  float since = (r - d) / max(uPulseSpeed, 0.001);
+  float after = exp(-since * 0.8);
+  float fade = pow(1.0 - clamp(age / ${PULSE_LIFE.toFixed(1)}, 0.0, 1.0), 1.15);
+  return after * fade * b.x;
+}
+
+float pulseTrailAmount(vec3 p) {
+  float acc = 0.0;
+  for (int i = 0; i < 4; i++) acc += pulseTrail(p, uPulseA[i], uPulseB[i]);
+  return acc;
+}
+
 vec3 pulseLight(vec3 p) {
   vec3 acc = vec3(0.0);
   for (int i = 0; i < 4; i++) {
@@ -67,17 +89,20 @@ export function createPlatformMaterial(pulse: PulseUniforms, playerPos: THREE.Ve
       ${PULSE_GLSL}
       attribute vec3 aSize;
       attribute float aTone;
+      attribute float aKind;
       varying vec3 vWorld;
       varying vec3 vNormalW;
       varying vec3 vLocal;
       varying vec3 vSize;
       varying float vTone;
+      varying float vKind;
       void main() {
         vec4 world = modelMatrix * instanceMatrix * vec4(position, 1.0);
         vWorld = world.xyz;
         vLocal = position * aSize;
         vSize = aSize;
         vTone = aTone;
+        vKind = aKind;
         vNormalW = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
         gl_Position = projectionMatrix * viewMatrix * world;
       }
@@ -90,8 +115,10 @@ export function createPlatformMaterial(pulse: PulseUniforms, playerPos: THREE.Ve
       varying vec3 vLocal;
       varying vec3 vSize;
       varying float vTone;
+      varying float vKind;
       void main() {
         float pulse = pulseAmount(vWorld);
+        float trail = pulseTrailAmount(vWorld);
         vec3 light = pulseLight(vWorld);
         // Distance to the nearest box edge in world metres. A face is not an edge:
         // the nearest edge is where two face distances are simultaneously small.
@@ -106,10 +133,16 @@ export function createPlatformMaterial(pulse: PulseUniforms, playerPos: THREE.Ve
         float contourAA = max(fwidth(inset) * 1.5, 0.02);
         float contour = 1.0 - smoothstep(0.0, contourAA, abs(fract(inset * 1.45) - 0.5));
         float near = exp(-distance(vWorld, uPlayerPos) * 0.20);
-        float base = 0.0015 + near * 0.010;
+        // Lamp shelves carry a faint permanent edge so they read as landmarks. Stone shelves
+        // stay black until a pulse finds them; that contrast is the level's navigation language.
+        float lamp = step(0.5, vKind);
+        float base = 0.0012 + lamp * 0.015 + near * (0.005 + lamp * 0.005);
         vec3 ice = vec3(0.55, 0.95, 1.0);
         vec3 col = vec3(0.004, 0.009, 0.012);
-        col += ice * light * (rim * 0.85 + top * contour * 0.045) * (0.55 + vTone * 0.55);
+        col += ice * light * (rim * 1.05 + top * contour * 0.045) * (0.55 + vTone * 0.55);
+        col += ice * trail * rim * 0.8 * (0.55 + vTone * 0.55);
+        col += vec3(0.05, 0.18, 0.22) * top * (pulse * 0.10 + trail * 0.035);
+        col += ice * rim * lamp * 0.014 * (0.6 + vTone * 0.4);
         col += vec3(0.16, 0.55, 0.64) * (rim * base * 1.5 + top * contour * base * 0.6);
         gl_FragColor = vec4(col, 1.0);
       }

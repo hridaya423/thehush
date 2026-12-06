@@ -1,12 +1,19 @@
 # THE HUSH — sonar platformer rebuild
 
+> **Shipped update (current build).** This file is the original rebuild plan; the game has moved on.
+> Space is now **leap only** (hold for height), and **E / F / left click** sends the pulse. The level
+> has **30** shelves in four sections (edge gaps ~3.0–4.4 m), checkpoints at 0/6/12/18/24, echoes at
+> 4/9/15/20/24/27 and a lamp shelf every fifth stone. A four-step first-descent tutorial, a resonance
+> chain (three new shelves → +1 pulse), a free opening pulse, touch controls and the shipped visual
+> system are documented in `README.md` and `DESIGN_NOTES.md`. The plan below is kept for history.
+
 The user rejected the on-rails voice tunnel. New vision: a real 3D platformer. Press Space to leap and emit a sonar pulse. The pulse travels through the black water and reveals the edges of nearby platforms. Pings are limited. Navigate the dark, reach the beacon. No fail state: falling returns you to the last checkpoint. Keyboard + mouse, no microphone.
 
 ## Core loop
 - Third-person diver with gravity, acceleration, coyote time, jump buffering and real platform collision.
-- **Space** = jump + sonar ping (if charges remain). **E** = ping without jumping. **WASD/arrows** move; **mouse** looks; **Shift** runs; **P** pauses.
+- **Space** = jump + sonar ping (if charges remain). **E** = ping without jumping. **WASD/arrows** move; **mouse** looks; **Shift** runs; **P** pauses. *(Superseded: Space is now leap only; E/F/click pulse.)*
 - 3 pings maximum. Each ping spends 1. Landing on a platform refunds 1 (max 3). Standing still recharges 1 every 3.5 s. Checkpoint beacons refill all charges. Echo pickups give +1.
-- Pulse speed ~14 m/s, life ~3.2 s (~45 m reveal). Platform edges are invisible until a pulse reaches them; platform tops have a faint player-light pool and contour pattern.
+- Pulse speed ~16 m/s, life ~3.2 s (~51 m reveal). Platform edges are invisible until a pulse reaches them; platform tops have a faint player-light pool and contour pattern.
 - 42 generated platforms, 5 checkpoint beacons including start, 6 echo pickups, goal beacon. Gaps and rises are constrained to the jump envelope.
 - Falling below the abyss triggers the Hush: fade to black, line "you slipped. the dark returns you.", respawn at last checkpoint, no penalty beyond a fall count.
 - Results: time, platforms reached, pings used, falls, checkpoints, echoes, last 7 runs as bars. All local; no microphone; no tracking.

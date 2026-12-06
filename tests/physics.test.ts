@@ -22,18 +22,29 @@ describe('diver physics', () => {
     expect(body.position.y).toBeLessThan(-3)
   })
 
-  it('jumps to a believable apex', () => {
+  const jumpApex = (holdFrames: number): number => {
     const body = new PlayerBody(new THREE.Vector3(0, 0, 0))
     body.update(1 / 60, idle, [platform(0, 0, 0)])
-    body.update(1 / 60, { ...idle, jumpPressed: true }, [platform(0, 0, 0)])
     let apex = 0
-    for (let i = 0; i < 90; i += 1) {
-      body.update(1 / 60, idle, [platform(0, 0, 0)])
+    for (let i = 0; i < 120; i += 1) {
+      const held = i <= holdFrames
+      body.update(1 / 60, { ...idle, jumpPressed: i === 0, jumpHeld: held }, [platform(0, 0, 0)])
       apex = Math.max(apex, body.position.y)
     }
+    return apex
+  }
+
+  it('jumps to a believable apex when jump is held', () => {
+    const apex = jumpApex(120)
     expect(apex).toBeGreaterThan(1.6)
     expect(apex).toBeLessThan(2.6)
-    expect(body.grounded).toBe(true)
+  })
+
+  it('cuts a tapped jump short but still clears a low step', () => {
+    const tap = jumpApex(2)
+    const hold = jumpApex(120)
+    expect(tap).toBeGreaterThan(0.55)
+    expect(tap).toBeLessThan(hold * 0.6)
   })
 
   it('does not walk through a tall wall', () => {

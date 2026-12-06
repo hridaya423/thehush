@@ -5,6 +5,9 @@ kept only as history; its voice, calibration and kelp-gate mechanics are not in 
 
 ## Shape of the build
 
+> **Shipped update:** Space is leap only (hold for height); E/F/left click sends the pulse. See
+> `README.md` and `DESIGN_NOTES.md` for the 30-shelf level, tutorial and current tuning.
+
 A third-person 3D platformer. The diver has mass, acceleration, gravity and a real jump. Space does
 two things at once — leap and emit a sonar pulse. The pulse is a travelling wavefront in a shader
 uniform; as it passes a platform, the platform's box-edge rim lights and then fades. Three charges,

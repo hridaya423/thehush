@@ -1,12 +1,12 @@
 /**
  * The level is a seeded string of real, reachable platforms. It is pure data so the grammar can
- * be tested without a renderer: 42 slabs, five checkpoint beacons including the start, six echo
+ * be tested without a renderer: 30 slabs, five checkpoint beacons including the start, six echo
  * pickups and a goal lighthouse. The path turns through the abyss instead of running on rails.
  */
 import { CONFIG } from './config'
 import { canReach, mulberry32 } from './rules'
 
-export type PlatformKind = 'start' | 'stone' | 'checkpoint' | 'goal'
+export type PlatformKind = 'start' | 'stone' | 'lamp' | 'checkpoint' | 'goal'
 
 export type PlatformSpec = {
   id: number
@@ -51,7 +51,7 @@ export function buildLevel(seed = CONFIG.world.seed, count = CONFIG.world.platfo
   const platforms: PlatformSpec[] = []
   const total = Math.max(12, Math.round(count))
   const start: PlatformSpec = {
-    id: 0, x: 0, y: 0, z: 0, w: 8.5, d: 8.5, h: 1.2,
+    id: 0, x: 0, y: 0, z: 0, w: 7.0, d: 7.0, h: 1.2,
     kind: 'start', checkpoint: 0, section: 0,
   }
   platforms.push(start)
@@ -60,15 +60,15 @@ export function buildLevel(seed = CONFIG.world.seed, count = CONFIG.world.platfo
 
   for (let i = 1; i < total; i += 1) {
     const easy = i < 4
-    const gap = easy ? 5.1 + rng() * 0.7 : 5.2 + rng() * 1.6
-    const lateral = easy ? (rng() * 2 - 1) * 1.1 : (rng() * 2 - 1) * 2.2
-    const rise = easy ? rng() * 0.6 : -2.4 + rng() * 3.2
+    const gap = easy ? 6.6 + rng() * 0.5 : 8.2 + rng() * 1.5
+    const lateral = easy ? (rng() * 2 - 1) * 1.4 : (rng() * 2 - 1) * 2.6
+    const rise = easy ? rng() * 0.5 : -2.6 + rng() * 2.8
     const checkpoint = i % CONFIG.level.checkpointEvery === 0 && i < total - 2
       ? Math.floor(i / CONFIG.level.checkpointEvery)
       : null
     const goal = i === total - 1
-    const w = goal ? 8.5 : checkpoint !== null ? 6.6 : 4.4 + rng() * 2.0
-    const d = goal ? 8.5 : checkpoint !== null ? 6.6 : 4.4 + rng() * 2.0
+    const w = goal ? 7.0 : checkpoint !== null ? 5.2 : 2.9 + rng() * 1.0
+    const d = goal ? 7.0 : checkpoint !== null ? 5.2 : 2.9 + rng() * 1.0
     const h = 0.9 + rng() * 0.5
     let candidate: PlatformSpec = {
       id: i,
@@ -76,7 +76,7 @@ export function buildLevel(seed = CONFIG.world.seed, count = CONFIG.world.platfo
       y: previous.y + rise,
       z: previous.z - Math.cos(angle) * gap + Math.sin(angle) * lateral,
       w, d, h,
-      kind: goal ? 'goal' : checkpoint !== null ? 'checkpoint' : 'stone',
+      kind: goal ? 'goal' : checkpoint !== null ? 'checkpoint' : i % 5 === 3 ? 'lamp' : 'stone',
       checkpoint: goal ? null : checkpoint,
       section: sectionOf(i, total),
     }
@@ -101,7 +101,16 @@ export function buildLevel(seed = CONFIG.world.seed, count = CONFIG.world.platfo
     .filter(id => id > 0 && id < platforms.length - 1)
     .map((platformId, index) => {
       const p = platforms[platformId]
-      return { id: index, platformId, x: p.x, y: p.y + 1.7, z: p.z }
+      // Echoes hang just past alternating shelf edges at head height: close enough to read,
+      // far enough that collecting one is a deliberate lean over the drop.
+      const side = index % 2 === 0 ? 1 : -1
+      return {
+        id: index,
+        platformId,
+        x: p.x + side * (p.w / 2 + 1.05),
+        y: p.y + 1.95,
+        z: p.z + (index % 3 - 1) * 0.35,
+      }
     })
 
   const checkpointIds = platforms.filter(p => p.kind === 'start' || p.kind === 'checkpoint').map(p => p.id)

@@ -43,7 +43,7 @@ const state = page => page.evaluate(() => {
     charges: game.charges.charges,
     pings: game.pings,
     falls: game.falls,
-    pulses: game.pulse.active(game.pulse.uniforms.uTime.value).length,
+    pulses: game.pulse.activeSlots(game.pulse.uniforms.uTime.value).length,
   }
 })
 
@@ -65,7 +65,9 @@ try {
   await page.waitForSelector('[data-screen="title"].is-active', { timeout: 30_000 })
   await page.evaluate(async () => {
     await document.fonts.ready
-    if (![...document.fonts].some(face => face.family.replaceAll('"', '').replaceAll("'", '') === 'ManusCC0' && face.status === 'loaded')) throw new Error('ManusCC0 did not load')
+    const faces = [...document.fonts].map(face => face.family.replaceAll('"', '').replaceAll("'", ''))
+    if (!faces.includes('Instrument Serif')) throw new Error('Instrument Serif did not load')
+    if (!faces.includes('IBM Plex Mono')) throw new Error('IBM Plex Mono did not load')
     const title = document.querySelector('[data-screen="title"]')?.textContent ?? ''
     if (!title.includes('No microphone')) throw new Error('privacy statement missing')
     if (!title.includes('a sonar platformer')) throw new Error('sonar framing missing')
@@ -81,19 +83,27 @@ try {
   await page.screenshot({ path: `${out}/02-hud.png` })
 
   await page.keyboard.press('Space')
+  await page.waitForTimeout(220)
+  const jumped = await state(page)
+  if (jumped.pings !== 0 || jumped.charges !== 3) throw new Error(`space sent a pulse: ${jumped.pings}`)
+  if (jumped.y <= 0.05) throw new Error('space did not leap: ' + JSON.stringify(jumped))
+  await page.waitForTimeout(900)
+
+  await page.keyboard.press('KeyE')
   await page.waitForFunction(() => window.__game.game.pings >= 1, null, { timeout: 10_000 })
   const pinged = await state(page)
-  if (pinged.charges !== 2) throw new Error(`space did not spend exactly one pulse: ${pinged.charges}`)
+  if (pinged.charges > 2) throw new Error(`E did not spend a pulse: ${pinged.charges}`)
   if (pinged.pulses < 1) throw new Error('no active sonar wavefront')
   await page.screenshot({ path: `${out}/03-pulse.png` })
 
+  await page.waitForTimeout(300)
   await page.keyboard.press('KeyE')
   await page.waitForFunction(() => window.__game.game.pings >= 2, null, { timeout: 10_000 })
   const scanned = await state(page)
-  if (scanned.charges !== 1) throw new Error(`E did not spend a pulse: ${scanned.charges}`)
+  if (scanned.pings < 2 || scanned.charges > 2) throw new Error(`second E did not spend a pulse: ${scanned.charges}`)
   console.log(`smoke: sonar spent ${scanned.pings} pings, ${scanned.charges} left`)
 
-  await page.evaluate(() => window.__game.game.debugTeleport(8))
+  await page.evaluate(() => window.__game.game.debugTeleport(6))
   await page.waitForFunction(() => window.__game.game.checkpointIndex >= 1, null, { timeout: 10_000 })
   const checkpoint = await state(page)
   if (checkpoint.charges !== 3) throw new Error('checkpoint did not refill pulses')
@@ -125,7 +135,7 @@ try {
   }))
   if (result.history < 1) throw new Error('run was not saved')
   if (!(result.best > 0)) throw new Error('best time was not recorded')
-  if (!result.platforms?.includes('/ 42')) throw new Error(`platform total missing: ${result.platforms}`)
+  if (!result.platforms?.includes('/ 30')) throw new Error(`platform total missing: ${result.platforms}`)
   if (!result.disclaimer?.includes('No microphone')) throw new Error('results privacy line missing')
   console.log(`smoke: results saved, best ${result.best} ms`)
 

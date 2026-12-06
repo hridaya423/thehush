@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three'
 import { mulberry32 } from './rules'
-import { PulseField } from './pulses'
+import { PULSE_LIFE, PULSE_SLOTS, PulseField } from './pulses'
 import {
   createBeaconMaterial, createEchoMaterial, createJellyMaterial, createPlatformMaterial,
   createSnowMaterial, createTerrainMaterial,
@@ -44,6 +44,26 @@ export type EchoVisual = {
 
 type Burst = { mesh: THREE.Mesh; material: THREE.MeshBasicMaterial; age: number; active: boolean }
 
+let haloTexture: THREE.Texture | null = null
+function echoHaloTexture(): THREE.Texture {
+  if (haloTexture) return haloTexture
+  const size = 64
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2)
+    gradient.addColorStop(0, 'rgba(255, 228, 190, 0.9)')
+    gradient.addColorStop(0.32, 'rgba(255, 194, 130, 0.28)')
+    gradient.addColorStop(1, 'rgba(255, 170, 90, 0)')
+    ctx.fillStyle = gradient
+    ctx.fillRect(0, 0, size, size)
+  }
+  haloTexture = new THREE.CanvasTexture(canvas)
+  return haloTexture
+}
+
 export class World {
   readonly scene: THREE.Scene
   readonly level: LevelSpec
@@ -58,6 +78,7 @@ export class World {
   readonly goal: CheckpointVisual
   private snow: THREE.Points
   private snowMaterial: THREE.ShaderMaterial
+  private shells: THREE.Mesh[] = []
   private background: Jelly[] = []
   private bursts: Burst[] = []
 
@@ -66,7 +87,7 @@ export class World {
     this.level = level
     this.pulse = pulse
     this.scene.background = new THREE.Color(0x000205)
-    this.scene.fog = new THREE.FogExp2(0x000205, 0.011)
+    this.scene.fog = new THREE.FogExp2(0x000205, 0.017)
 
     this.platformMaterial = createPlatformMaterial(pulse.uniforms, this.playerPos)
     this.platforms = this.createPlatforms(level)
@@ -92,6 +113,7 @@ export class World {
     for (const echo of level.echoes) this.echoes.push(this.createEcho(echo))
 
     this.createBurstPool()
+    this.shells = this.createPulseShells()
     this.setActiveCheckpoint(0, true)
   }
 
@@ -103,6 +125,7 @@ export class World {
     mesh.frustumCulled = false
     const sizes = new Float32Array(level.platforms.length * 3)
     const tones = new Float32Array(level.platforms.length)
+    const kinds = new Float32Array(level.platforms.length)
     const matrix = new THREE.Matrix4()
     const quat = new THREE.Quaternion()
     const pos = new THREE.Vector3()
@@ -117,10 +140,12 @@ export class World {
       sizes[i * 3 + 1] = p.h
       sizes[i * 3 + 2] = p.d
       tones[i] = 0.35 + rng() * 0.65
+      kinds[i] = p.kind === 'stone' ? 0 : 1
     })
     mesh.instanceMatrix.needsUpdate = true
     geometry.setAttribute('aSize', new THREE.InstancedBufferAttribute(sizes, 3))
     geometry.setAttribute('aTone', new THREE.InstancedBufferAttribute(tones, 1))
+    geometry.setAttribute('aKind', new THREE.InstancedBufferAttribute(kinds, 1))
     return mesh
   }
 
@@ -128,10 +153,13 @@ export class World {
     return new THREE.ShaderMaterial({
       uniforms: { ...pulse, uPlayerPos: { value: playerPos } },
       vertexShader: /* glsl */ `
+        attribute float aKind;
         varying vec3 vWorld;
+        varying float vKind;
         void main() {
           vec4 world = modelMatrix * vec4(position, 1.0);
           vWorld = world.xyz;
+          vKind = aKind;
           gl_Position = projectionMatrix * viewMatrix * world;
         }
       `,
@@ -142,20 +170,36 @@ export class World {
         uniform float uPulseSpeed;
         uniform vec3 uPlayerPos;
         varying vec3 vWorld;
+        varying float vKind;
         float band(vec3 p, vec4 a, vec4 b) {
           if (a.w < 0.0 || b.w <= 0.0) return 0.0;
           float age = uTime - a.w;
           if (age < 0.0 || age > 3.2) return 0.0;
           float d = distance(p, a.xyz);
-          float q = (d - age * uPulseSpeed) * 0.42;
+          float q = (d - age * uPulseSpeed) * 0.34;
           return exp(-q * q) * pow(1.0 - clamp(age / 3.2, 0.0, 1.0), 1.35) * b.x;
+        }
+        float trail(vec3 p, vec4 a, vec4 b) {
+          if (a.w < 0.0 || b.w <= 0.0) return 0.0;
+          float age = uTime - a.w;
+          if (age < 0.0 || age > 3.2) return 0.0;
+          float d = distance(p, a.xyz);
+          float r = age * uPulseSpeed;
+          if (d > r) return 0.0;
+          float since = (r - d) / max(uPulseSpeed, 0.001);
+          return exp(-since * 0.8) * pow(1.0 - clamp(age / 3.2, 0.0, 1.0), 1.15) * b.x;
         }
         void main() {
           float p = 0.0;
-          for (int i = 0; i < 4; i++) p += band(vWorld, uPulseA[i], uPulseB[i]);
+          float t = 0.0;
+          for (int i = 0; i < 4; i++) {
+            p += band(vWorld, uPulseA[i], uPulseB[i]);
+            t += trail(vWorld, uPulseA[i], uPulseB[i]);
+          }
           float near = exp(-distance(vWorld, uPlayerPos) * 0.22);
-          float glow = 0.02 + near * 0.20 + p * 1.65;
-          vec3 col = mix(vec3(0.32, 0.84, 0.95), vec3(0.9, 1.0, 1.0), clamp(p, 0.0, 1.0));
+          float lamp = step(0.5, vKind);
+          float glow = 0.014 + lamp * 0.05 + near * 0.11 + p * 2.7 + t * 1.8;
+          vec3 col = mix(vec3(0.32, 0.84, 0.95), vec3(0.9, 1.0, 1.0), clamp(p + t * 0.32, 0.0, 0.75));
           gl_FragColor = vec4(col * glow, clamp(glow, 0.0, 1.0));
         }
       `,
@@ -167,6 +211,7 @@ export class World {
 
   private createEdges(level: LevelSpec): THREE.LineSegments {
     const verts: number[] = []
+    const kinds: number[] = []
     for (const p of level.platforms) {
       const x0 = p.x - p.w / 2, x1 = p.x + p.w / 2
       const y0 = p.y - p.h, y1 = p.y
@@ -178,10 +223,12 @@ export class World {
       const pairs = [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]]
       for (const [a, b] of pairs) {
         verts.push(...corners[a], ...corners[b])
+        kinds.push(p.kind === 'stone' ? 0 : 1, p.kind === 'stone' ? 0 : 1)
       }
     }
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3))
+    geometry.setAttribute('aKind', new THREE.Float32BufferAttribute(kinds, 1))
     const lines = new THREE.LineSegments(geometry, this.edgeMaterial)
     lines.name = 'platform-edges'
     lines.frustumCulled = false
@@ -257,7 +304,7 @@ export class World {
     const jelly = this.createJelly(new THREE.Color(index === 0 ? 0x7fe8ff : 0xb5f4ff), 0.72)
     jelly.group.position.y = 2.35
     group.add(jelly.group)
-    const light = new THREE.PointLight(0x9cefff, index === 0 ? 1.1 : 0.7, 13, 1.8)
+    const light = new THREE.PointLight(0x9cefff, index === 0 ? 0.75 : 0.45, 12, 1.8)
     light.position.y = 2.1
     group.add(light)
     const ringMaterial = createBeaconMaterial(this.pulse.uniforms, new THREE.Color(0x73e8ff), index === 0 ? 1 : 0.35)
@@ -301,6 +348,16 @@ export class World {
     const material = createEchoMaterial(this.pulse.uniforms)
     const mesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.26, 0), material)
     group.add(mesh)
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: echoHaloTexture(),
+      color: 0xffd2a0,
+      transparent: true,
+      opacity: 0.4,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }))
+    halo.scale.setScalar(1.35)
+    group.add(halo)
     const light = new THREE.PointLight(0xffc07a, 1.1, 6, 2)
     group.add(light)
     this.scene.add(group)
@@ -309,7 +366,7 @@ export class World {
 
   private createBackground(): void {
     const rng = mulberry32(4711)
-    for (let i = 0; i < 16; i += 1) {
+    for (let i = 0; i < 10; i += 1) {
       const jelly = this.createJelly(new THREE.Color(i % 3 === 0 ? 0x9ae9ff : 0x73a9c7), 0.6 + rng() * 1.4)
       jelly.group.position.set((rng() - 0.5) * 120, -8 + rng() * 42, -20 - rng() * 150)
       this.scene.add(jelly.group)
@@ -344,7 +401,7 @@ export class World {
       const current = checkpoint.index === index
       checkpoint.ringMaterial.uniforms.uActive.value = active ? 1 : 0.28
       checkpoint.beamMaterial.uniforms.uActive.value = active ? 0.75 : 0.1
-      checkpoint.light.intensity = active ? (current ? 4 : 2) : 0.6
+      checkpoint.light.intensity = active ? (current ? 2.8 : 1.4) : 0.35
       if (current && flash) checkpoint.flash = 1
     }
   }
@@ -367,6 +424,55 @@ export class World {
     burst.mesh.visible = true
   }
 
+  /**
+   * A ping is not just an edge highlight: a thin sphere of light leaves the diver and crosses
+   * the trench. Seeing the wavefront travel is what teaches the player that sound is the map.
+   */
+  private createPulseShells(): THREE.Mesh[] {
+    const geometry = new THREE.SphereGeometry(1, 40, 28)
+    const shells: THREE.Mesh[] = []
+    for (let i = 0; i < PULSE_SLOTS; i += 1) {
+      const material = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        uniforms: {
+          uFade: { value: 0 },
+          uColor: { value: new THREE.Color(0x9ff2ff) },
+        },
+        vertexShader: /* glsl */ `
+          varying vec3 vNormal;
+          varying vec3 vView;
+          void main() {
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            vNormal = normalize(normalMatrix * normal);
+            vView = normalize(-mv.xyz);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform float uFade;
+          uniform vec3 uColor;
+          varying vec3 vNormal;
+          varying vec3 vView;
+          void main() {
+            float fresnel = pow(1.0 - abs(dot(vNormal, vView)), 2.5);
+            float alpha = fresnel * uFade;
+            if (alpha < 0.002) discard;
+            gl_FragColor = vec4(uColor, alpha);
+          }
+        `,
+      })
+      const shell = new THREE.Mesh(geometry, material)
+      shell.visible = false
+      shell.frustumCulled = false
+      this.scene.add(shell)
+      shells.push(shell)
+    }
+    return shells
+  }
+
   reset(): void {
     for (const checkpoint of this.checkpoints) checkpoint.flash = 0
     this.goal.flash = 0
@@ -385,6 +491,21 @@ export class World {
   update(dt: number, time: number, playerPosition: THREE.Vector3): void {
     this.playerPos.copy(playerPosition)
     this.snowMaterial.uniforms.uCamPos.value.copy(playerPosition)
+    const waves = this.pulse.activeSlots(time)
+    for (let i = 0; i < this.shells.length; i += 1) {
+      const shell = this.shells[i]
+      const wave = waves[i]
+      if (!wave) {
+        shell.visible = false
+        continue
+      }
+      const t = wave.age / PULSE_LIFE
+      const fade = Math.pow(1 - t, 1.55) * Math.min(1, t * 14) * 0.42 * wave.strength
+      shell.visible = fade > 0.002
+      shell.position.copy(wave.origin)
+      shell.scale.setScalar(Math.max(0.05, wave.radius * 0.94))
+      ;(shell.material as THREE.ShaderMaterial).uniforms.uFade.value = fade
+    }
     for (const checkpoint of this.checkpoints) {
       checkpoint.flash = Math.max(0, checkpoint.flash - dt * 1.6)
       checkpoint.ringMaterial.uniforms.uFlash.value = checkpoint.flash

@@ -68,12 +68,18 @@ export class PulseField {
     }
   }
 
-  active(time: number): ActivePulse[] {
-    const out: ActivePulse[] = []
+  activeSlots(time: number): (ActivePulse | null)[] {
+    const out: (ActivePulse | null)[] = []
     for (let i = 0; i < PULSE_SLOTS; i += 1) {
-      if (this.A[i].w < 0 || this.B[i].w < 0) continue
+      if (this.A[i].w < 0 || this.B[i].w < 0) {
+        out.push(null)
+        continue
+      }
       const age = time - this.A[i].w
-      if (age < 0 || age > PULSE_LIFE) continue
+      if (age < 0 || age > PULSE_LIFE) {
+        out.push(null)
+        continue
+      }
       out.push({
         origin: new THREE.Vector3(this.A[i].x, this.A[i].y, this.A[i].z),
         age,

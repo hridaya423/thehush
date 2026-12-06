@@ -17,7 +17,11 @@ export class PlayerBody {
   coyote = 0
   jumpBuffer = 0
   landingImpact = 0
+  lastLandingImpact = 0
   private wasGrounded = false
+  private jumpCutDone = false
+  /** A jump cannot be cut in its first few frames, so a quick tap still leaves the ground. */
+  private jumpHold = 0
 
   constructor(position = new THREE.Vector3(0, 0.75, 0)) {
     this.position.copy(position)
@@ -33,6 +37,9 @@ export class PlayerBody {
     this.coyote = 0
     this.jumpBuffer = 0
     this.landingImpact = 0
+    this.lastLandingImpact = 0
+    this.jumpCutDone = false
+    this.jumpHold = 0
   }
 
   /** Keep the diver from tunnelling through thin slabs while falling at terminal speed. */
@@ -62,10 +69,22 @@ export class PlayerBody {
       this.grounded = false
       this.coyote = 0
       this.jumpBuffer = 0
+      this.jumpCutDone = false
+      this.jumpHold = 0.055
       events.jumped = true
     }
 
-    if (!this.grounded) this.velocity.y = Math.max(-p.maxFall, this.velocity.y - p.gravity * dt)
+    // Variable-height jump: a tap is a hop, a held key is the full arc. The cut happens once,
+    // on release, so a player who lets go at the apex does not get a second hidden impulse.
+    this.jumpHold = Math.max(0, this.jumpHold - dt)
+    if (!input.jumpHeld && this.jumpHold <= 0 && this.velocity.y > 0 && !this.jumpCutDone) {
+      this.velocity.y *= p.jumpCut
+      this.jumpCutDone = true
+    }
+    if (!this.grounded) {
+      const gravity = this.velocity.y < 0 ? p.fallGravity : p.gravity
+      this.velocity.y = Math.max(-p.maxFall, this.velocity.y - gravity * dt)
+    }
 
     // Horizontal movement, one axis at a time, so sliding along a slab feels natural.
     const moveX = this.velocity.x * dt
@@ -95,8 +114,10 @@ export class PlayerBody {
         if (!this.wasGrounded) {
           events.landed = true
           events.hardLanding = this.landingImpact > 8
+          this.lastLandingImpact = this.landingImpact
         }
         this.landingImpact = 0
+        this.jumpCutDone = false
       }
     } else {
       // Head bumps on the underside of a higher slab.
@@ -254,11 +275,25 @@ export function createDiverMesh(scene: THREE.Scene): DiverMesh {
   group.add(lampMesh)
 
   scene.add(group)
+  let squash = 0
+  let seenImpact = 0
   return {
     group,
     lamp,
     update(dt, body) {
       group.position.copy(body.position)
+      // Squash on touchdown, stretch on the way up: the cheapest way to make a capsule feel alive.
+      if (body.grounded && body.lastLandingImpact > 0 && body.lastLandingImpact !== seenImpact) {
+        seenImpact = body.lastLandingImpact
+        squash = clamp(body.lastLandingImpact * 0.016, 0.05, 0.24)
+      }
+      squash = Math.max(0, squash - dt * 1.9)
+      const stretch = body.grounded ? 0 : clamp(body.velocity.y * 0.006, -0.05, 0.09)
+      const sx = 1 + squash * 0.55 - stretch * 0.5
+      const sy = 1 - squash + stretch
+      group.scale.x = damp(group.scale.x, sx, 18, dt)
+      group.scale.z = damp(group.scale.z, sx, 18, dt)
+      group.scale.y = damp(group.scale.y, sy, 18, dt)
       const speed = Math.hypot(body.velocity.x, body.velocity.z)
       if (speed > 0.3) {
         const target = Math.atan2(-body.velocity.x, -body.velocity.z)

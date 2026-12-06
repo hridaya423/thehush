@@ -23,11 +23,13 @@ export class Ui {
   private settingsFrom: Screen = 'title'
   private sourcesFrom: Screen = 'title'
   private toastTimer = 0
+  private readonly touch: boolean
 
   constructor(actions: UiActions, save: SaveData) {
     this.actions = actions
     this.save = save
     this.root = document.getElementById('ui')!
+    this.touch = window.matchMedia('(pointer: coarse) and (hover: none)').matches
     this.root.innerHTML = this.template()
     this.root.addEventListener('click', event => this.onClick(event))
     this.root.addEventListener('input', event => this.onInput(event))
@@ -39,6 +41,7 @@ export class Ui {
       }
     }, true)
     this.bindSettings()
+    document.documentElement.classList.toggle('is-touch', this.touch)
     this.show('boot')
   }
 
@@ -89,7 +92,12 @@ export class Ui {
     this.text('[data-hud-echoes]', `${state.echoes} / ${state.echoesTotal}`)
     this.text('[data-hud-depth]', `${Math.round(state.depth)} m`)
     this.text('[data-hud-time]', formatTime(state.time))
-    this.text('[data-hud-hint]', state.hint)
+    this.text('[data-hud-hint]', this.touch ? this.touchHint(state.hint) : state.hint)
+    const kicker = this.root.querySelector<HTMLElement>('[data-hint-kicker]')
+    if (kicker) {
+      kicker.textContent = state.tutorial > 0 ? `first descent · ${state.tutorial} / 4` : ''
+      kicker.classList.toggle('is-on', state.tutorial > 0)
+    }
     const bar = this.root.querySelector<HTMLElement>('[data-hud-progress]')
     if (bar) bar.style.width = `${Math.max(2, (state.platforms / state.platformsTotal) * 100)}%`
     const pips = this.root.querySelectorAll<HTMLElement>('[data-pip]')
@@ -104,6 +112,16 @@ export class Ui {
       recharge.parentElement?.classList.toggle('is-full', state.charges >= state.maxCharges)
     }
     this.text('[data-hud-charge-count]', `${state.charges} / ${state.maxCharges}`)
+    this.root.querySelectorAll<HTMLElement>('[data-flow]').forEach((mark, i) => {
+      mark.classList.toggle('is-on', i < state.flow)
+    })
+  }
+
+  private touchHint(hint: string): string {
+    return hint
+      .replace(/^move with w a s d\./i, 'push the stick to move.')
+      .replace(/^press e\./i, 'press pulse.')
+      .replace(/^space leaps\./i, 'leap jumps.')
   }
 
   setHush(value: number): void {
@@ -135,13 +153,14 @@ export class Ui {
     this.text('[data-result-kicker]', view.completed ? 'the beacon answered' : 'the dark keeps what it catches')
     this.text('[data-result-title]', view.completed ? 'you reached the light' : 'a crossing, unfinished')
     this.text('[data-result-date]', date.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) + ' · ' + date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))
+    this.text('[data-result-index]', String(history.length + 1).padStart(2, '0'))
     const metrics: Array<[string, string, string]> = [
       ['time', formatTime(view.timeMs / 1000), 'crossing time'],
       ['platforms', `${view.platforms} / ${view.platformsTotal}`, 'platforms reached'],
       ['pings', `${view.pings}`, 'sonar pings'],
       ['falls', `${view.falls}`, 'returns from the dark'],
       ['checkpoints', `${view.checkpoints} / ${view.checkpointsTotal}`, 'jellyfish found'],
-      ['echoes', `${view.echoes} / ${view.echoesTotal}`, 'voices carried'],
+      ['echoes', `${view.echoes} / ${view.echoesTotal}`, 'echoes found'],
     ]
     for (const [key, value, label] of metrics) {
       this.text(`[data-metric="${key}"]`, value)
@@ -224,50 +243,64 @@ export class Ui {
 
       <section class="screen title-screen" data-screen="title" aria-hidden="true">
         <header class="title-head">
+          <div class="title-orbit" aria-hidden="true"><i></i></div>
           <p class="kicker">a sonar platformer</p>
-          <h1>THE HUSH</h1>
-          <p class="lede">The trench is black. The platforms are there, but you cannot see their edges until a pulse finds them.</p>
+          <h1 tabindex="-1" data-focus><span class="title-the">the</span><span class="title-hush">hush</span></h1>
+          <p class="lede">The trench is black. The shelves are there, but you cannot see their edges until a pulse finds them.</p>
         </header>
         <div class="title-body">
           <div class="title-actions">
-            <button class="button primary" data-action="start" data-focus>begin the descent <span>space</span></button>
-            <button class="button" data-action="sources">sources &amp; privacy</button>
-            <button class="button" data-action="settings">settings</button>
+            <button class="button primary" data-action="start">begin the descent <span>space</span></button>
+            <div class="title-links">
+              <button class="button" data-action="settings">settings</button>
+              <span class="sep">/</span>
+              <button class="button" data-action="sources">sources &amp; privacy</button>
+            </div>
             <p class="best-line" data-best-title>no crossing yet</p>
           </div>
+          <p class="touch-notes">stick to move · drag to look · leap to jump · pulse to listen</p>
           <div class="controls-grid">
-            <div><b>space</b><span>leap + pulse</span></div>
-            <div><b>e</b><span>pulse only</span></div>
+            <div><b>space</b><span>leap · hold</span></div>
+            <div><b>e</b><span>send a pulse</span></div>
             <div><b>wasd</b><span>move</span></div>
             <div><b>shift</b><span>run</span></div>
             <div><b>mouse</b><span>look</span></div>
             <div><b>p</b><span>pause</span></div>
           </div>
         </div>
-        <p class="privacy-line">No microphone. No account. Nothing leaves this device.</p>
-        <p class="footnote">Three pulses. Stand still to recharge one. Reach the beacon. No fail state.</p>
+        <div class="title-foot">
+          <p class="privacy-line">No microphone. No account. Nothing leaves this device.</p>
+          <p class="footnote">Three pulses. Stand still to recharge. Reach the beacon. No fail state.</p>
+        </div>
       </section>
 
       <section class="screen hud" data-screen="hud" aria-hidden="true">
         <div class="hud-top">
-          <div class="hud-section"><span class="micro">section</span><b data-hud-section>the shelf</b></div>
+          <div class="hud-section"><span class="micro">the descent</span><b data-hud-section>the shelf</b></div>
           <div class="hud-progress-wrap"><div class="hud-progress"><i data-hud-progress></i></div><span data-hud-platforms>1 / 42</span></div>
           <div class="hud-time"><span class="micro">crossing</span><b data-hud-time>0:00</b></div>
-          <button class="pause-button" data-action="pause" aria-label="Pause">P · pause</button>
+          <button class="pause-button" data-action="pause" aria-label="Pause"><span class="pause-key">P · </span>pause</button>
         </div>
         <div class="charge-panel">
           <div class="charge-head"><span class="micro">sonar</span><b data-hud-charge-count>3 / 3</b></div>
           <div class="pips">${Array.from({ length: PIPS }, () => '<i data-pip class="pip is-full"></i>').join('')}</div>
           <div class="recharge-track"><i data-recharge></i></div>
-          <div class="charge-key">space · e</div>
+          <div class="flow"><span class="micro">resonance</span><div class="flow-marks">${Array.from({ length: PIPS }, () => '<i data-flow></i>').join('')}</div></div>
+          <div class="charge-key">e · pulse</div>
         </div>
         <div class="hud-bottom">
-          <div class="hint" data-hud-hint>space leaps and sends a pulse.</div>
+          <p class="hint-kicker" data-hint-kicker></p>
+          <div class="hint" data-hud-hint>e sends a pulse. space leaps.</div>
           <div class="hud-stats">
             <span>checkpoints <b data-hud-checkpoints>1 / 5</b></span>
             <span>echoes <b data-hud-echoes>0 / 6</b></span>
             <span>depth <b data-hud-depth>0 m</b></span>
           </div>
+        </div>
+        <div class="touch-ui" aria-hidden="true">
+          <div class="stick" data-stick><i data-stick-knob></i></div>
+          <button class="touch-button touch-scan" data-touch-scan aria-label="Send a sonar pulse">pulse</button>
+          <button class="touch-button touch-leap" data-touch-leap aria-label="Leap">leap</button>
         </div>
         <div class="toast" data-toast role="status"></div>
         <div class="hush-overlay" data-hush><p data-hush-text></p></div>
@@ -278,11 +311,13 @@ export class Ui {
           <p class="kicker">the water waits</p>
           <h2>paused</h2>
           <p class="panel-copy">Take a breath. The platforms will still be there, invisible as ever.</p>
-          <div class="panel-actions">
+          <div class="panel-actions stacked">
             <button class="button primary" data-action="resume" data-focus>return to the dark</button>
-            <button class="button" data-action="restart">restart the descent</button>
-            <button class="button" data-action="settings">settings</button>
-            <button class="button quiet" data-action="title">return to title</button>
+            <div class="panel-links">
+              <button class="button" data-action="restart">restart</button>
+              <button class="button" data-action="settings">settings</button>
+              <button class="button quiet" data-action="title">title</button>
+            </div>
           </div>
         </div>
       </section>
@@ -322,7 +357,7 @@ export class Ui {
         <div class="results-card">
           <p class="kicker" data-result-kicker>the beacon answered</p>
           <h2 data-result-title>you reached the light</h2>
-          <p class="result-date" data-result-date></p>
+          <p class="result-date"><span data-result-date></span><span class="result-index"> · crossing <b data-result-index>01</b></span></p>
           <div class="result-metrics">
             <div><span>time</span><b data-metric="time">0:00</b><small data-metric-label="time"></small></div>
             <div><span>platforms</span><b data-metric="platforms">1 / 42</b><small data-metric-label="platforms"></small></div>
