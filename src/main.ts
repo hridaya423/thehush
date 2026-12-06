@@ -200,7 +200,7 @@ async function boot(): Promise<void> {
 
   loop = new GameLoop({
     beforeFrame: frameSeconds => input.update(frameSeconds),
-    step: dt => game.step(dt),
+    step: dt => { game.step(dt); input.endStep() },
     render: (alpha, frameSeconds) => {
       if (input.consume('pause')) {
         const modal = ui.screen === 'settings' || ui.screen === 'sources'

@@ -20,10 +20,10 @@ import { addCharges, clamp01, formatTime, spendCharge, tickRecharge, type Charge
 export type GameMode = 'attract' | 'playing' | 'paused' | 'hush' | 'results'
 
 const TUTORIAL_HINTS = [
-  'move with w a s d. the shelves are closer than they look.',
-  'press e. a pulse finds one edge, then lets it go.',
-  'space leaps. hold it — the high shelves ask for it.',
-  'stand still. the water returns a pulse.',
+  'wasd. the shelves are closer than they look.',
+  'press e. a pulse finds the edges.',
+  'space leaps. hold for height.',
+  'stand still to recharge.',
 ]
 
 export type HudState = {
@@ -195,6 +195,8 @@ export class Game {
 
   resume(): void {
     if (this.mode !== 'paused') return
+    this.input.consume('jump')
+    this.input.consume('scan')
     this.mode = this.pausedFrom
     this.input.lockPointer()
     this.hooks.mode(this.mode)
@@ -428,6 +430,8 @@ export class Game {
 
   private respawn(): void {
     const checkpoint = this.level.platforms[this.checkpointId]
+    this.input.consume('jump')
+    this.input.consume('scan')
     this.body.reset(this.spawnAt(checkpoint.id))
     this.body.grounded = true
     this.follow.snap(this.body)
@@ -494,7 +498,7 @@ export class Game {
       this.hint = TUTORIAL_HINTS[step]
       this.hintUntil = this.elapsed + 12
     } else {
-      this.hint = 'the dark is open. follow what the pulse remembers.'
+      this.hint = 'the dark is open. follow the pulse.'
       this.hintUntil = this.elapsed + 6
     }
     this.emitHud(true)
@@ -505,7 +509,7 @@ export class Game {
     if (this.tutorialStep < 4) return TUTORIAL_HINTS[this.tutorialStep]
     if (this.elapsed < this.hintUntil) return this.hint
     if (this.checkpointIndex > 0) return 'follow the edges. the jellyfish will catch you.'
-    return 'e or click: send a pulse.  space: leap (hold for height).  shift: run.'
+    return 'e: pulse. space: leap (hold). shift: run.'
   }
 
   emitHud(force = false): void {

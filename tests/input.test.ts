@@ -87,6 +87,16 @@ describe('controller input', () => {
 })
 
 describe('input lifecycle', () => {
+  it('keeps a quick jump press alive across a frame with no simulation step', () => {
+    key('keydown', 'Space')
+    input.update()
+    input.endFrame() // a render happened, but the accumulator did not reach a step
+    input.update()
+    expect(input.consume('jump')).toBe(true)
+    input.endStep()
+    expect(input.consume('jump')).toBe(false)
+  })
+
   it('keeps analog movement, dead zone and diagonal normalization', () => {
     const axes = pads[0]!.axes as number[]
     axes[0] = 0.17; axes[1] = 0

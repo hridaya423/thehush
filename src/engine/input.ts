@@ -161,7 +161,18 @@ export class Input {
     return out
   }
 
-  endFrame(): void { this.pressed_.clear() }
+  /** Called after a simulation step: gameplay presses have had their chance to be consumed. */
+  endStep(): void {
+    this.pressed_.delete('jump')
+    this.pressed_.delete('scan')
+  }
+
+  /** Called after rendering: menu presses must not survive to the next frame. Gameplay presses
+   * are deliberately left alone here, because a render can happen with zero simulation steps at
+   * high refresh rates; clearing them there made quick jumps disappear. */
+  endFrame(): void {
+    for (const action of ['pause', 'confirm', 'back', 'interact'] as Action[]) this.pressed_.delete(action)
+  }
 
   dispose(): void {
     for (const off of this.listeners) off()
