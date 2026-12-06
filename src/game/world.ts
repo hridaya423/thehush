@@ -436,7 +436,9 @@ export class World {
         transparent: true,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
-        side: THREE.DoubleSide,
+        // Front faces only: once the wavefront passes the camera we are inside the sphere and
+        // must not see a glowing dome over the whole screen. The edge reveal carries the read.
+        side: THREE.FrontSide,
         uniforms: {
           uFade: { value: 0 },
           uColor: { value: new THREE.Color(0x9ff2ff) },
@@ -457,7 +459,7 @@ export class World {
           varying vec3 vNormal;
           varying vec3 vView;
           void main() {
-            float fresnel = pow(1.0 - abs(dot(vNormal, vView)), 2.5);
+            float fresnel = pow(1.0 - abs(dot(vNormal, vView)), 3.1);
             float alpha = fresnel * uFade;
             if (alpha < 0.002) discard;
             gl_FragColor = vec4(uColor, alpha);
@@ -500,7 +502,7 @@ export class World {
         continue
       }
       const t = wave.age / PULSE_LIFE
-      const fade = Math.pow(1 - t, 1.55) * Math.min(1, t * 14) * 0.42 * wave.strength
+      const fade = Math.pow(1 - t, 1.55) * Math.min(1, t * 14) * 0.22 * wave.strength
       shell.visible = fade > 0.002
       shell.position.copy(wave.origin)
       shell.scale.setScalar(Math.max(0.05, wave.radius * 0.94))
